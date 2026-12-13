@@ -74,6 +74,8 @@ test("site includes crawl and social metadata", async () => {
   assert.match(landingAnalytics, /\[30, 60, 120\]/);
   assert.match(landingAnalytics, /privacyScript\.remove\(\)/);
   assert.match(landingAnalytics, /umamiScript\.remove\(\)/);
+  assert.match(landingAnalytics, /https:\/\/umami\.arturf\.ch\/recorder\.js/);
+  assert.match(landingAnalytics, /globalPrivacyControl === true/);
   assert.match(landingAnalytics, /delete window\.umami/);
   assert.doesNotMatch(landingAnalytics, /utm_|URLSearchParams|document\.referrer|textContent|location\.search/);
   assert.match(privacyGuard, /utm_campaign/);
@@ -268,7 +270,8 @@ test("every response carries baseline security headers", async () => {
   const config = await read("next.config.ts");
   assert.match(config, /poweredByHeader: false/);
   assert.match(config, /X-Content-Type-Options[\s\S]*?nosniff/);
-  assert.match(config, /X-Frame-Options[\s\S]*?DENY/);
+  assert.match(config, /frame-ancestors https:\/\/umami\.arturf\.ch"/);
+  assert.doesNotMatch(config, /X-Frame-Options/);
   assert.match(config, /Referrer-Policy[\s\S]*?strict-origin-when-cross-origin/);
   assert.match(config, /source: "\/\(\.\*\)"/);
   assert.match(await read("app/layout.tsx"), /referrer: "strict-origin-when-cross-origin"/);

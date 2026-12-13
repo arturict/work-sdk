@@ -53,6 +53,33 @@ export function LandingAnalytics() {
     umamiScript.dataset.websiteId = umamiWebsiteId;
     document.head.append(umamiScript);
 
+    // Heatmaps and session replay: Umami's recorder.js, once the page has loaded and the browser is idle. Inputs are
+    // masked and sampling is set on the Umami server. Only on the production host, never with Do Not Track or Global
+    // Privacy Control (the recorder does not pass through the send guard), never inside Umami's heatmap iframe, and
+    // only once per page load: the recorder cannot be unloaded, so it stays when this component unmounts.
+    const privacySignal = navigator.doNotTrack === "1" || (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true;
+    let recorderTimer: number | undefined;
+    let recorderIdle: number | undefined;
+    const addRecorder = () => {
+      if (document.getElementById("work-sdk-umami-recorder")) return;
+      const recorder = document.createElement("script");
+      recorder.id = "work-sdk-umami-recorder";
+      recorder.src = "https://umami.arturf.ch/recorder.js";
+      recorder.async = true;
+      recorder.dataset.websiteId = umamiWebsiteId;
+      document.head.append(recorder);
+    };
+    const whenIdle = () => {
+      // Safari has no requestIdleCallback; a short delay after load does the same job there.
+      if (typeof window.requestIdleCallback === "function") recorderIdle = window.requestIdleCallback(addRecorder, { timeout: 4000 });
+      else recorderTimer = window.setTimeout(addRecorder, 1500);
+    };
+    const recorderAllowed = window.location.hostname === "work-sdk.vercel.app" && window.self === window.top && !privacySignal;
+    if (recorderAllowed) {
+      if (document.readyState === "complete") whenIdle();
+      else window.addEventListener("load", whenIdle, { once: true });
+    }
+
     const track = (name: string, data: UmamiData = {}) => {
       if (!["landing-cta", "landing-section-view", "landing-scroll-depth", "landing-engaged-time"].includes(name)) return;
       const bounded = eventData(name as LandingEvent, data);
@@ -115,6 +142,9 @@ export function LandingAnalytics() {
       window.removeEventListener("scroll", onScroll);
       observer.disconnect();
       if (pageviewTimer) window.clearTimeout(pageviewTimer);
+      window.removeEventListener("load", whenIdle);
+      if (recorderTimer) window.clearTimeout(recorderTimer);
+      if (recorderIdle && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(recorderIdle);
       timers.forEach(window.clearTimeout);
       privacyScript.remove();
       umamiScript.remove();

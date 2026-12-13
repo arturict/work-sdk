@@ -18,12 +18,12 @@ export default function PrivacyPage() {
 
         <section id="measured">
           <h2>What is measured</h2>
-          <p>The landing page uses self-hosted Umami for aggregate page views, referring domains, standard UTM campaign parameters, and bounded events such as opening documentation, viewing a section, copying the public example, or following a GitHub or npm link. The public website also uses Vercel Web Analytics for aggregate page views.</p>
+          <p>The landing page uses self-hosted Umami for aggregate page views, referring domains, standard UTM campaign parameters, and bounded events such as opening documentation, viewing a section, copying the public example, or following a GitHub or npm link. On the landing page Umami also records heatmaps and session replays (clicks, scrolling, and the page as you see it) with every input field masked; it runs on our own server in Switzerland and, under the Swiss Data Protection Act, needs no consent banner. The public website also uses Vercel Web Analytics for aggregate page views.</p>
         </section>
 
         <section id="excluded">
           <h2>What is excluded</h2>
-          <p>We do not assign custom visitor IDs or persist campaign attribution in cookies or browser storage. Non-UTM query parameters, URL fragments, and referrer paths are removed before Umami receives an event. Custom events use fixed labels and bounded targets; they never include search text, copied code, issue content, credentials, form values, or provider data.</p>
+          <p>We do not assign custom visitor IDs or persist campaign attribution in cookies or browser storage. Non-UTM query parameters, URL fragments, and referrer paths are removed before Umami receives a page view or event. Custom events use fixed labels and bounded targets; they never include search text, copied code, issue content, credentials, form values, or provider data.</p>
         </section>
 
         <section id="scope">
@@ -33,7 +33,7 @@ export default function PrivacyPage() {
 
         <section id="controls">
           <h2>Your controls</h2>
-          <p>The Umami tracker respects the browser Do Not Track setting, and our send guard rejects Umami events when Global Privacy Control is enabled. Content blockers may also prevent either analytics script from loading without affecting the website or package.</p>
+          <p>The Umami tracker respects the browser Do Not Track setting, and our send guard rejects Umami events when Global Privacy Control is enabled. With either signal the session recorder is not loaded. Content blockers may also prevent either analytics script from loading without affecting the website or package.</p>
         </section>
       </article>
     </main>
