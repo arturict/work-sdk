@@ -13,12 +13,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          version: 11.7.0
           run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -35,10 +34,10 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        node: [20, 22, 24]
+        node: [22, 24, 26]
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
       - run: npm install --ignore-scripts
@@ -46,4 +45,35 @@ jobs:
       - run: npm test
         working-directory: packages/work-sdk
       - run: npm run build
+        working-directory: packages/work-sdk
+
+  # The build and test tools need Node.js 22, but the published package supports 20.
+  test-node-20:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter work-sdk... --filter "./examples/*"
+      - run: pnpm --filter work-sdk build
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+          package-manager-cache: false
+      - run: node packages/work-sdk/scripts/pack-smoke.mjs
+      - run: node --test examples/*/test/*.test.mjs
+      - name: Run the unit tests with Vitest 4, the last major that supports Node.js 20
+        run: |
+          mkdir "$RUNNER_TEMP/node20"
+          cp -r src test vitest.config.ts "$RUNNER_TEMP/node20/"
+          cd "$RUNNER_TEMP/node20"
+          echo '{"private":true,"type":"module"}' > package.json
+          npm install --ignore-scripts vitest@4
+          npx vitest run
         working-directory: packages/work-sdk

@@ -4,11 +4,12 @@ Thank you for helping make agent writes safer.
 
 ## Before opening a pull request
 
-1. Create an issue for new provider semantics or public API changes.
-2. Keep normalized behavior provider-neutral; use capabilities and explicit warnings for differences.
-3. Never silently drop a requested field.
-4. Add request/response fixtures and run the shared adapter contract suite.
-5. Run `pnpm check && pnpm test && pnpm build`.
+1. Use Node.js 22.18+ or 24.11+; the pnpm version is pinned in `package.json`.
+2. Create an issue for new provider semantics or public API changes.
+3. Keep normalized behavior provider-neutral; use capabilities and explicit warnings for differences.
+4. Never silently drop a requested field.
+5. Add request/response fixtures and run the shared adapter contract suite.
+6. Run `pnpm check && pnpm test && pnpm build`.
 
 ## Adapter principles
 
@@ -21,4 +22,4 @@ Thank you for helping make agent writes safer.
 
 ## Changes
 
-Public behavior changes require tests and documentation. Breaking changes are reserved for major releases.
+Public behavior changes require tests, documentation, and a changeset (`pnpm changeset`). Breaking changes are reserved for major releases.

@@ -1,7 +1,6 @@
 {
   "compilerOptions": {
     "allowJs": false,
-    "baseUrl": ".",
     "exactOptionalPropertyTypes": true,
     "incremental": true,
     "isolatedModules": true,
@@ -23,6 +22,9 @@
       {
         "name": "next"
       }
+    ],
+    "types": [
+      "node"
     ],
     "noEmit": true,
     "skipLibCheck": true,
