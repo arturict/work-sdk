@@ -11,6 +11,9 @@ export default defineConfig({
     testing: "src/testing.ts",
   },
   format: ["esm", "cjs"],
+  // Share chunks in the CommonJS build too. Otherwise every entry bundles its own error classes and
+  // `instanceof WorkError` is false for errors thrown by an adapter.
+  splitting: true,
   dts: true,
   clean: true,
   sourcemap: true,

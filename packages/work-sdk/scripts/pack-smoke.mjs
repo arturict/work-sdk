@@ -11,12 +11,12 @@ const npmPrefix = process.platform === "win32"
   : [];
 
 try {
-  const output = execFileSync(npm, [...npmPrefix, "pack", "--json", "--ignore-scripts"], {
+  const output = execFileSync(npm, [...npmPrefix, "pack", "--json", "--ignore-scripts", "--pack-destination", temp], {
     cwd,
     encoding: "utf8",
   });
   const [{ filename }] = JSON.parse(output);
-  const tarball = join(cwd, filename);
+  const tarball = join(temp, filename);
   writeFileSync(join(temp, "package.json"), JSON.stringify({ type: "module", private: true }));
   execFileSync(npm, [...npmPrefix, "install", "--ignore-scripts", tarball], {
     cwd: temp,
@@ -35,10 +35,20 @@ try {
   `;
   writeFileSync(join(temp, "smoke.mjs"), smoke);
   execFileSync(process.execPath, ["smoke.mjs"], { cwd: temp, stdio: "pipe" });
+  const entries = ["work-sdk", ...["github", "gitlab", "linear", "jira", "azure-devops", "testing"].map((name) => `work-sdk/${name}`)];
+  writeFileSync(join(temp, "smoke.cjs"), `
+    const { createWorkClient, WorkNotFoundError } = require("work-sdk");
+    const { memoryWorkAdapter } = require("work-sdk/testing");
+    if (createWorkClient({ adapter: memoryWorkAdapter() }).provider !== "memory") process.exit(1);
+    for (const entry of ${JSON.stringify(entries)}) if (!Object.keys(require(entry)).length) process.exit(1);
+    memoryWorkAdapter().get("missing").then(() => process.exit(1), (error) => {
+      if (!(error instanceof WorkNotFoundError)) process.exit(1);
+    });
+  `);
+  execFileSync(process.execPath, ["smoke.cjs"], { cwd: temp, stdio: "pipe" });
   const manifest = JSON.parse(readFileSync(join(temp, "node_modules", "work-sdk", "package.json"), "utf8"));
   if (manifest.name !== "work-sdk") throw new Error("Packed manifest has the wrong name");
   console.log(`Packed consumer smoke passed for ${manifest.name}@${manifest.version}`);
-  rmSync(tarball, { force: true });
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

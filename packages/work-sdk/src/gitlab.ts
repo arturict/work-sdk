@@ -488,12 +488,19 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
     async addComment(id: string, input: AddCommentInput, callOptions) {
       throwIfAborted(callOptions?.signal);
       if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "gitlab" });
-      const { body } = await request<GitLabNote>(`${projectPath}/issues/${encodeURIComponent(id)}/notes`, {
+      const { body } = await request<Partial<GitLabNote>>(`${projectPath}/issues/${encodeURIComponent(id)}/notes`, {
         method: "POST",
         body: JSON.stringify({ body: input.body }),
         ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
       });
-      return mapNote(body);
+      // GitLab runs quick actions such as "/close" found in a note and removes them from the stored text.
+      if (body.id === undefined || (body.body !== input.body && /^\s*\/[a-z]/im.test(input.body))) {
+        throw new WorkValidationError("GitLab ran quick actions from the comment instead of storing it unchanged", {
+          provider: "gitlab",
+          details: { issue: id, response: body },
+        });
+      }
+      return mapNote(body as GitLabNote);
     },
   };
 }

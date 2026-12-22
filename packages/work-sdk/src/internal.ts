@@ -26,6 +26,12 @@ export function withoutUndefined<T extends object>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as T;
 }
 
+/** Compares two name lists as case-insensitive sets, for providers whose names ignore case. */
+export function sameNames(left: readonly string[], right: readonly string[]): boolean {
+  const normalize = (names: readonly string[]): string[] => [...new Set(names.map((name) => name.trim().toLowerCase()))].sort();
+  return stableStringify(normalize(left)) === stableStringify(normalize(right));
+}
+
 export function assertNonEmpty(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !value.trim()) {
     throw new WorkValidationError(`${field} must not be empty`, { details: { field } });

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { WorkAuthorizationError, WorkConflictError, WorkRateLimitError, WorkUnsupportedError, WorkValidationError } from "../src/errors.js";
+import { WorkAuthorizationError, WorkConflictError, WorkNotFoundError, WorkRateLimitError, WorkUnsupportedError, WorkValidationError } from "../src/errors.js";
 import { githubWorkAdapter } from "../src/github.js";
 import type { WorkFetch } from "../src/http.js";
 
@@ -32,7 +32,7 @@ describe("GitHub adapter", () => {
     const [url, init] = fetcher.mock.calls[0]!;
     expect(url).toBe("https://api.github.com/repos/acme/app/issues/42");
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
-    expect(new Headers(init?.headers).get("x-github-api-version")).toBe("2022-11-28");
+    expect(new Headers(init?.headers).get("x-github-api-version")).toBe("2026-03-10");
   });
 
   it("paginates with Link headers and excludes pull requests", async () => {
@@ -141,5 +141,41 @@ describe("GitHub adapter", () => {
     });
     const missing = vi.fn<WorkFetch>(async () => json({ message: "Not Found" }, { status: 404 }));
     await expect(githubWorkAdapter({ owner: "acme", repo: "app", fetch: missing }).get("42")).rejects.toThrow("GitHub issue was not found");
+  });
+
+  it("keeps the oldest supported API version for GitHub Enterprise Server", async () => {
+    const fetcher = vi.fn<WorkFetch>(async () => json(issue()));
+    await githubWorkAdapter({ owner: "acme", repo: "app", apiBaseUrl: "https://github.example.com/api/v3", fetch: fetcher }).get("42");
+    expect(new Headers(fetcher.mock.calls[0]![1]?.headers).get("x-github-api-version")).toBe("2022-11-28");
+  });
+
+  it("maps issues closed as duplicates to canceled", async () => {
+    const fetcher = vi.fn<WorkFetch>(async () => json(issue({ state: "closed", state_reason: "duplicate" })));
+    await expect(githubWorkAdapter({ owner: "acme", repo: "app", fetch: fetcher }).get("42"))
+      .resolves.toMatchObject({ state: "canceled", stateName: "duplicate" });
+  });
+
+  it("refuses issues that redirect to another repository after a transfer", async () => {
+    const fetcher = vi.fn<WorkFetch>(async () => json(issue({ number: 7, html_url: "https://github.com/acme/other/issues/7" })));
+    const adapter = githubWorkAdapter({ owner: "acme", repo: "app", fetch: fetcher });
+    await expect(adapter.get("42")).rejects.toBeInstanceOf(WorkNotFoundError);
+    await expect(adapter.update("42", { title: "Wrong repository" })).rejects.toBeInstanceOf(WorkNotFoundError);
+    expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+  });
+
+  it("accepts canonical casing of logins and labels on readback", async () => {
+    const fetcher = vi.fn<WorkFetch>(async () => json(issue()));
+    const adapter = githubWorkAdapter({ owner: "acme", repo: "app", fetch: fetcher });
+    await expect(adapter.update("42", { labels: ["Bug"], assigneeIds: ["Octo"] })).resolves.toMatchObject({ id: "42" });
+  });
+
+  it("detects an issue type that GitHub silently drops", async () => {
+    const dropped = githubWorkAdapter({ owner: "acme", repo: "app", fetch: async () => json(issue()) });
+    await expect(dropped.create({ title: "Fix race", kind: "bug" })).rejects.toMatchObject({
+      code: "authorization",
+      details: { mismatches: [{ field: "kind", expected: "Bug", actual: null }] },
+    });
+    const kept = githubWorkAdapter({ owner: "acme", repo: "app", fetch: async () => json(issue({ type: { id: 1, name: "Bug" } })) });
+    await expect(kept.create({ title: "Fix race", kind: "bug" })).resolves.toMatchObject({ kind: "bug" });
   });
 });

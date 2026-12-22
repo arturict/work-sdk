@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { WorkConflictError, WorkRateLimitError, WorkValidationError } from "../src/errors.js";
+import { WorkConflictError, WorkNotFoundError, WorkRateLimitError, WorkValidationError } from "../src/errors.js";
 import type { WorkFetch } from "../src/http.js";
 import { linearWorkAdapter } from "../src/linear.js";
 
@@ -107,5 +107,76 @@ describe("Linear adapter", () => {
   it("wraps transport failures as network errors", async () => {
     const fetcher = vi.fn<WorkFetch>(async () => { throw new TypeError("fetch failed"); });
     await expect(linearWorkAdapter({ fetch: fetcher }).get("ENG-42")).rejects.toMatchObject({ code: "network", provider: "linear" });
+  });
+
+  it("treats the duplicate state type as canceled when reading and filtering", async () => {
+    const fetcher = vi.fn<WorkFetch>(async (_url, init) => {
+      expect(operation(init).variables.filter).toEqual({ state: { type: { in: ["canceled", "duplicate"] } } });
+      return json({ data: { issues: { nodes: [issue({ state: { id: "state-9", name: "Duplicate", type: "duplicate" } })], pageInfo: { hasNextPage: false } } } });
+    });
+    const page = await linearWorkAdapter({ fetch: fetcher }).list({ state: "canceled" });
+    expect(page.items[0]).toMatchObject({ state: "canceled", stateName: "Duplicate" });
+  });
+
+  it("resolves labels and states within the team of the issue", async () => {
+    const labelNodes = [
+      { id: "group", name: "Bug", isGroup: true, team: { id: "team-1" } },
+      { id: "own", name: "Bug", isGroup: false, team: { id: "team-1" } },
+      { id: "foreign", name: "bug", isGroup: false, team: { id: "team-2" } },
+      { id: "shared", name: "Customer", isGroup: false, team: null },
+    ];
+    let input: unknown;
+    const fetcher = vi.fn<WorkFetch>(async (_url, init) => {
+      const { query, variables } = operation(init);
+      if (query.includes("WorkSdkLabels")) return json({ data: { issueLabels: { nodes: labelNodes } } });
+      if (query.includes("WorkSdkStates")) {
+        expect(variables.filter).toEqual({ name: { eqIgnoreCase: "Done" }, team: { id: { eq: "team-1" } } });
+        return json({ data: { workflowStates: { nodes: [{ id: "state-2", name: "Done", type: "completed" }] } } });
+      }
+      if (query.includes("WorkSdkIssueUpdate")) {
+        input = variables.input;
+        return json({ data: { issueUpdate: { success: true } } });
+      }
+      return json({ data: { issue: issue() } });
+    });
+    await linearWorkAdapter({ fetch: fetcher }).update("ENG-42", { labels: ["bug", "Customer"], state: "Done" });
+    expect(input).toEqual({ labelIds: ["own", "shared"], stateId: "state-2" });
+  });
+
+  it("rejects a label that only exists in several other teams", async () => {
+    const fetcher = vi.fn<WorkFetch>(async (_url, init) => operation(init).query.includes("WorkSdkLabels")
+      ? json({ data: { issueLabels: { nodes: [{ id: "a", name: "Bug", team: { id: "team-2" } }, { id: "b", name: "Bug", team: { id: "team-3" } }] } } })
+      : json({ data: { issue: issue() } }));
+    await expect(linearWorkAdapter({ fetch: fetcher }).update("ENG-42", { labels: ["Bug"] })).rejects.toMatchObject({
+      code: "validation",
+      details: { ambiguous: ["Bug"] },
+    });
+  });
+
+  it("maps missing entities and generic input errors", async () => {
+    const failing = (message: string): WorkFetch => async () => json({ errors: [{ message, extensions: { code: "INPUT_ERROR" } }], data: null });
+    await expect(linearWorkAdapter({ fetch: failing("Entity not found: Issue") }).get("ENG-404")).rejects.toBeInstanceOf(WorkNotFoundError);
+    await expect(linearWorkAdapter({ fetch: failing("Argument Validation Error") }).get("ENG-42")).rejects.toBeInstanceOf(WorkValidationError);
+  });
+
+  it("prefers Retry-After, then the reset of the exhausted window", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    try {
+      const delay = async (headers: Record<string, string>): Promise<unknown> => {
+        const fetcher: WorkFetch = async () => new Response("<html>Too many requests</html>", { status: 429, headers });
+        const error = await linearWorkAdapter({ fetch: fetcher }).get("ENG-42").catch((value: unknown) => value);
+        expect(error).toBeInstanceOf(WorkRateLimitError);
+        return (error as WorkRateLimitError).retryAfterMs;
+      };
+      const resets = {
+        "x-ratelimit-requests-remaining": "10", "x-ratelimit-requests-reset": String(Date.now() + 60_000),
+        "x-ratelimit-complexity-remaining": "0", "x-ratelimit-complexity-reset": String(Date.now() + 5_000),
+      };
+      await expect(delay({ ...resets, "retry-after": "2" })).resolves.toBe(2_000);
+      await expect(delay(resets)).resolves.toBe(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

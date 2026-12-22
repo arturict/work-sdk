@@ -43,6 +43,8 @@ PATs are convenient for local scripts and prototypes. They are sent as Basic cre
 auth: { type: "pat", token: process.env.AZURE_DEVOPS_PAT! }
 ```
 
+Create the PAT for a single organization. Microsoft is retiring global PATs, which cover all accessible organizations, in Azure DevOps Services.
+
 <Callout type="warn">
 PATs are long-lived credentials. Prefer Entra tokens in production, scope credentials to work-item access, rotate them, and keep them out of browser code and agent context.
 </Callout>

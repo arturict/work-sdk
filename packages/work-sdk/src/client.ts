@@ -58,6 +58,11 @@ function replayResult<TChange extends PreparedWorkChange>(
   return { ...result, replayed: true } as CommitResultFor<TChange>;
 }
 
+/** Labels and assignees are unordered on every provider, so reordering them is not a change. */
+function comparable(field: string, value: unknown): unknown {
+  return (field === "labels" || field === "assigneeIds") && Array.isArray(value) ? [...value].sort() : value;
+}
+
 function changesForUpdate(current: WorkItem, input: UpdateWorkItemInput): WorkChangeField[] {
   const fields: Array<[keyof UpdateWorkItemInput, unknown]> = [
     ["title", current.title],
@@ -71,7 +76,7 @@ function changesForUpdate(current: WorkItem, input: UpdateWorkItemInput): WorkCh
   return fields
     .filter(([field]) => Object.hasOwn(input, field))
     .map(([field, before]) => ({ field, before, after: input[field] }))
-    .filter((change) => stableStringify(change.before) !== stableStringify(change.after));
+    .filter((change) => stableStringify(comparable(change.field, change.before)) !== stableStringify(comparable(change.field, change.after)));
 }
 
 function warningsFor(adapter: WorkAdapter, input: CreateWorkItemInput | UpdateWorkItemInput): WorkWarning[] {

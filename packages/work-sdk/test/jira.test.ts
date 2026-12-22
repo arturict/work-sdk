@@ -132,4 +132,44 @@ describe("Jira adapter", () => {
     await expect(jiraWorkAdapter({ baseUrl: "https://acme.atlassian.net", fetch: missing }).get("ENG-404"))
       .rejects.toThrow("Jira resource was not found or is not visible");
   });
+
+  it("sends bounded JQL when no filter or project is configured", async () => {
+    const fetcher = vi.fn<WorkFetch>(async () => json({ issues: [issue()], isLast: true }));
+    await jiraWorkAdapter({ baseUrl: "https://acme.atlassian.net", fetch: fetcher }).list();
+    expect(JSON.parse(String(fetcher.mock.calls[0]![1]?.body)).jql).toBe('created >= "1970-01-01" ORDER BY updated DESC');
+  });
+
+  it("round-trips blank lines through ADF", async () => {
+    let description: unknown;
+    const fetcher = vi.fn<WorkFetch>(async (_url, init) => {
+      if (init?.method === "PUT") {
+        description = JSON.parse(String(init.body)).fields.description;
+        return new Response(null, { status: 204 });
+      }
+      return json(issue({ fields: { ...issue().fields, ...(description ? { description } : {}) } }));
+    });
+    const adapter = jiraWorkAdapter({ baseUrl: "https://acme.atlassian.net", fetch: fetcher });
+    const text = "First paragraph\n\nSecond paragraph\n";
+    expect((await adapter.update("ENG-42", { description: text })).description).toBe(text);
+  });
+
+  it("keeps the text of mentions, emoji, and links", async () => {
+    const description = { type: "doc", version: 1, content: [
+      { type: "mediaSingle", content: [{ type: "media", attrs: { id: "1" } }] },
+      { type: "paragraph", content: [
+        { type: "mention", attrs: { id: "user-1", text: "@Ada" } }, { type: "text", text: " see " },
+        { type: "inlineCard", attrs: { url: "https://example.com/spec" } }, { type: "emoji", attrs: { shortName: ":tada:" } },
+      ] },
+    ] };
+    const fetcher = vi.fn<WorkFetch>(async () => json(issue({ fields: { ...issue().fields, description } })));
+    const item = await jiraWorkAdapter({ baseUrl: "https://acme.atlassian.net", fetch: fetcher }).get("ENG-42");
+    expect(item.description).toBe("@Ada see https://example.com/spec:tada:");
+  });
+
+  it("never links to the OAuth gateway", async () => {
+    const gateway = { baseUrl: "https://api.atlassian.com/ex/jira/cloud-1", accessToken: "oauth", fetch: async () => json(issue()) };
+    expect((await jiraWorkAdapter(gateway).get("ENG-42")).url).toBeUndefined();
+    expect((await jiraWorkAdapter({ ...gateway, siteUrl: "https://acme.atlassian.net/" }).get("ENG-42")).url)
+      .toBe("https://acme.atlassian.net/browse/ENG-42");
+  });
 });
