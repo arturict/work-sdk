@@ -80,7 +80,7 @@ describe("Azure DevOps adapter", () => {
         return json({ workItems: [{ id: 42 }, { id: 43 }, { id: 44 }] });
       }
       expect(JSON.parse(String(init?.body))).toMatchObject({ ids: [43, 44], $expand: "Relations", errorPolicy: "Omit" });
-      return json([item({ id: 43 }), item({ id: 44 })]);
+      return json({ count: 2, value: [item({ id: 43 }), item({ id: 44 })] });
     });
     const adapter = azureDevOpsWorkAdapter({ ...baseOptions, fetch: fetcher });
     const page = await adapter.list({ assignee: "O'Brien", labels: ["agent-safe"], query: "retry", state: "started", limit: 2, cursor: "azure-devops:offset:1" });
@@ -91,7 +91,7 @@ describe("Azure DevOps adapter", () => {
   it("returns a cursor when WIQL produces one more item than the page", async () => {
     const fetcher = vi.fn<WorkFetch>(async (url) => String(url).includes("/wiql?")
       ? json({ workItems: [{ id: 42 }, { id: 43 }] })
-      : json([item()]));
+      : json({ count: 1, value: [item()] }));
     const page = await azureDevOpsWorkAdapter({ ...baseOptions, fetch: fetcher }).list({ limit: 1 });
     expect(page).toMatchObject({ items: [{ id: "42" }], nextCursor: "azure-devops:offset:1" });
   });
@@ -237,5 +237,30 @@ describe("Azure DevOps adapter", () => {
   it("rejects blank organization or project options before any request", () => {
     expect(() => azureDevOpsWorkAdapter({ organization: " ", project: "Platform" })).toThrow("organization must not be empty");
     expect(() => azureDevOpsWorkAdapter({ organization: "acme", project: "" })).toThrow("project must not be empty");
+  });
+
+  it("skips null placeholders that the Omit error policy leaves in a batch", async () => {
+    const fetcher = vi.fn<WorkFetch>(async (url) => String(url).includes("/wiql?")
+      ? json({ workItems: [{ id: 42 }, { id: 43 }] })
+      : json({ count: 2, value: [null, item({ id: 43 })] }));
+    const page = await azureDevOpsWorkAdapter({ ...baseOptions, fetch: fetcher }).list({ limit: 5 });
+    expect(page.items.map(({ id }) => id)).toEqual(["43"]);
+  });
+
+  it("accepts tags that Azure returns in another casing or order", async () => {
+    const fetcher = vi.fn<WorkFetch>(async () => json(item({ fields: { "System.Tags": "Agent-Safe; sdk" } })));
+    const adapter = azureDevOpsWorkAdapter({ ...baseOptions, fetch: fetcher });
+    await expect(adapter.update("42", { labels: ["SDK", "agent-safe"] })).resolves.toMatchObject({ id: "42" });
+    await expect(adapter.update("42", { labels: ["other"] })).rejects.toBeInstanceOf(WorkValidationError);
+  });
+
+  it("links to the Azure DevOps Server host when the response has no HTML link", async () => {
+    const server = { ...item(), _links: undefined, url: "https://devops.example.com/tfs/Main/_apis/wit/workItems/42" };
+    const adapter = azureDevOpsWorkAdapter({ ...baseOptions, apiBaseUrl: "https://devops.example.com/tfs/Main", fetch: async () => json(server) });
+    expect((await adapter.get("42")).url).toBe("https://devops.example.com/tfs/Main/_workitems/edit/42");
+
+    const cloud = { ...item(), _links: undefined, url: "https://dev.azure.com/acme/_apis/wit/workItems/42" };
+    const hosted = azureDevOpsWorkAdapter({ ...baseOptions, fetch: async () => json(cloud) });
+    expect((await hosted.get("42")).url).toBe("https://dev.azure.com/acme/Platform/_workitems/edit/42");
   });
 });

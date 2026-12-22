@@ -23,7 +23,7 @@ export const work = createWorkClient({
 });
 ```
 
-The token stays in your process. Requests go to `api.github.com` by default; set `apiBaseUrl` to target a GitHub Enterprise Server instance instead. Inject `fetch` in tests or when your runtime requires a custom transport.
+The token stays in your process. Requests go to `api.github.com` with REST API version `2026-03-10` by default; set `apiBaseUrl` to target a GitHub Enterprise Server instance instead, which uses version `2022-11-28` because older releases reject newer versions. Inject `fetch` in tests or when your runtime requires a custom transport.
 
 | Option | Required | Description |
 | --- | --- | --- |
@@ -51,10 +51,10 @@ Never expose a GitHub token to a browser or to an untrusted model prompt. Keep t
 
 | Work SDK | GitHub | Notes |
 | --- | --- | --- |
-| state | `open` / `closed` | Completed maps to closed; custom workflow states are not available. |
+| state | `open` / `closed` | Completed maps to closed. Issues closed as not planned or as duplicates read as `canceled`. Custom workflow states are not available. |
 | assigneeIds | logins | Multiple assignees are supported when the repository allows them. |
 | labels | label names | Label names are passed through as-is; GitHub may create labels that do not exist yet. Labels dropped because the token lacks permission fail readback verification. |
-| kind | issue type | GitHub issue types map to `bug`, `task`, `story`, and `epic` on read (anything else is `issue`), and `kind` sets the issue type on create. Pull requests are excluded from list results. |
+| kind | issue type | GitHub issue types map to `bug`, `task`, `story`, and `epic` on read (anything else is `issue`), and `kind` sets the issue type on create. A type that GitHub drops because the token lacks push access fails readback verification. Pull requests are excluded from list results. |
 
 ## Safe write [#safe-write]
 
@@ -80,6 +80,7 @@ The returned receipt is narrowed to `UpdateCommitResult`. GitHub cannot atomical
 
 - GitHub Projects fields are outside the portable issue contract.
 - Organization-specific metadata remains available through `raw` for reads.
+- An issue that was transferred to another repository fails with `WorkNotFoundError` instead of following the redirect.
 - Repository rules and token permissions can reject an action even when the adapter capability is true.
 
 <DocsNext href="/docs/providers/gitlab" label="GitLab" description="Configure GitLab.com or Self-Managed with guarded labels and issue-type mappings." />

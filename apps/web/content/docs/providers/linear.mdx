@@ -29,7 +29,7 @@ The adapter accepts five options: `apiKey` (personal API key for a single worksp
 `get` accepts a Linear UUID or readable identifier such as `ENG-123`. Creates require the `teamId` adapter option: without it, `capabilities.create` is `false` and `prepareCreate` fails with `WorkUnsupportedError`. `input.project` maps to `projectId` — a Linear project assignment — and never substitutes for a team. List cursors are opaque GraphQL cursors and must be passed back unchanged.
 
 <Callout type="info">
-State and label names are scoped by workspace and team. Resolve them through the adapter rather than hard-coding internal Linear IDs in an agent prompt.
+State and label names are scoped by workspace and team. Updates resolve them in the team of the issue, preferring team labels over workspace labels, and reject a name that only exists in several other teams. Resolve them through the adapter rather than hard-coding internal Linear IDs in an agent prompt.
 </Callout>
 
 ## States and priorities [#states]
@@ -40,7 +40,7 @@ State and label names are scoped by workspace and team. Resolve them through the
 | unstarted | Workflow state type `unstarted` |
 | started | Workflow state type `started` |
 | completed | Workflow state type `completed` |
-| canceled | Workflow state type `canceled` |
+| canceled | Workflow state type `canceled`; `duplicate` also reads as canceled |
 | urgent / high / medium / low / none | Native priority 1–4 or 0 |
 
 The normalized `state` is portable. `stateName` preserves the workspace's exact display name, such as "In review".

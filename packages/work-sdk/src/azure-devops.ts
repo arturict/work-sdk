@@ -8,7 +8,7 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { httpError, providerFetch, readBody, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
-import { requiredOption } from "./internal.js";
+import { requiredOption, sameNames } from "./internal.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
@@ -183,6 +183,15 @@ function parentId(item: AzureWorkItem): string | undefined {
   return match?.[1];
 }
 
+/**
+ * Batch and relation-expanded reads omit `_links`. Azure DevOps Server still
+ * reports its own API URL, which shares its collection root with the web UI.
+ */
+function serverItemUrl(item: AzureWorkItem): string | undefined {
+  const root = item.url && /^(https?:\/\/.+?)\/_apis\//i.exec(item.url)?.[1];
+  return root && !/^https:\/\/dev\.azure\.com\//i.test(root) ? `${root}/_workitems/edit/${item.id}` : undefined;
+}
+
 function mapWorkItem(
   item: AzureWorkItem,
   organization: string,
@@ -203,7 +212,7 @@ function mapWorkItem(
   }
   const description = field<string>(item, "System.Description");
   const parent = parentId(item);
-  const htmlUrl = item._links?.html?.href ?? `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_workitems/edit/${item.id}`;
+  const htmlUrl = item._links?.html?.href ?? serverItemUrl(item) ?? `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_workitems/edit/${item.id}`;
   return {
     id: String(item.id),
     identifier: `${teamProject}#${item.id}`,
@@ -283,7 +292,8 @@ function verifyApplied(item: WorkItem, input: CreateWorkItemInput | UpdateWorkIt
   if (input.labels !== undefined) {
     const expected = [...input.labels].sort();
     const actual = item.labels.map((label) => label.name).sort();
-    if (JSON.stringify(expected) !== JSON.stringify(actual)) mismatches.push({ field: "labels", expected, actual });
+    // Azure tags are case-insensitive and keep the casing of the existing tag.
+    if (!sameNames(expected, actual)) mismatches.push({ field: "labels", expected, actual });
   }
   if (input.parentId !== undefined && (item.parentId ?? null) !== input.parentId) mismatches.push({ field: "parentId", expected: input.parentId, actual: item.parentId ?? null });
   if (mismatches.length) throw new WorkValidationError("Azure DevOps did not preserve all requested fields", { provider: "azure-devops", details: { item: item.identifier, mismatches } });
@@ -412,11 +422,13 @@ export function azureDevOpsWorkAdapter(options: AzureDevOpsWorkAdapterOptions): 
       const hasNext = ids.length > limit;
       const pageIds = ids.slice(0, limit);
       if (!pageIds.length) return { items: [] };
-      const items = await request<AzureWorkItem[]>("/_apis/wit/workitemsbatch?api-version=7.1", {
+      const batch = await request<{ value?: Array<AzureWorkItem | null> }>("/_apis/wit/workitemsbatch?api-version=7.1", {
         method: "POST",
         body: JSON.stringify({ ids: pageIds, $expand: "Relations", errorPolicy: "Omit" }),
         ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
       });
+      // errorPolicy "Omit" leaves null placeholders for items deleted or hidden since the WIQL query.
+      const items = (batch.value ?? []).filter((item): item is AzureWorkItem => item !== null);
       return {
         items: items.map((item) => mapWorkItem(item, organization, project, states, kinds)),
         ...(hasNext ? { nextCursor: `azure-devops:offset:${offset + limit}` } : {}),

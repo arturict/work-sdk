@@ -262,7 +262,7 @@ pnpm test
 pnpm build
 ```
 
-The repository uses Node.js 20+, strict TypeScript, Vitest, and pnpm.
+The published package supports Node.js 20+. Developing it requires Node.js 22.18+ (or 24.11+) and pnpm.
 
 ## Security
 

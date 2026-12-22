@@ -7,7 +7,7 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { httpError, providerFetch, readBody, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
-import { fingerprint } from "./internal.js";
+import { fingerprint, sameNames } from "./internal.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
@@ -43,7 +43,7 @@ interface GitHubIssue {
   title: string;
   body?: string | null;
   state: "open" | "closed";
-  state_reason?: "completed" | "not_planned" | "reopened" | null;
+  state_reason?: "completed" | "not_planned" | "duplicate" | "reopened" | null;
   html_url?: string;
   created_at: string;
   updated_at: string;
@@ -63,6 +63,11 @@ interface GitHubComment {
   updated_at?: string;
   html_url?: string;
 }
+
+const DEFAULT_API_BASE_URL = "https://api.github.com";
+const API_VERSION = "2026-03-10";
+/** GitHub Enterprise Server rejects API versions newer than its release, so custom hosts keep the oldest supported one. */
+const ENTERPRISE_API_VERSION = "2022-11-28";
 
 const ERROR_MAPPING = { label: "GitHub", notFound: "GitHub issue was not found", retryAfterMs: githubRetryAfter } as const;
 
@@ -109,7 +114,7 @@ function kind(value: GitHubIssue): WorkItemKind {
 
 function state(value: GitHubIssue): WorkItemState {
   if (value.state === "open") return "unstarted";
-  return value.state_reason === "not_planned" ? "canceled" : "completed";
+  return value.state_reason === "not_planned" || value.state_reason === "duplicate" ? "canceled" : "completed";
 }
 
 function issueRevision(value: GitHubIssue): string {
@@ -176,6 +181,13 @@ function rejectUnsupported(input: CreateWorkItemInput | UpdateWorkItemInput): vo
   }
 }
 
+/** Returns the GitHub issue type for a kind, or undefined when an untyped issue is enough. */
+function issueType(input: CreateWorkItemInput | UpdateWorkItemInput): string | undefined {
+  if (!("kind" in input) || input.kind === undefined || input.kind === "issue" || input.kind === "other") return undefined;
+  return input.kind[0]!.toUpperCase() + input.kind.slice(1);
+}
+
+// Label names and logins are case-insensitive on GitHub, and the canonical casing is returned.
 function verifyApplied(item: WorkItem, input: CreateWorkItemInput | UpdateWorkItemInput): void {
   const raw = item.raw as GitHubIssue;
   const mismatches: Array<{ field: string; expected: unknown; actual: unknown }> = [];
@@ -184,18 +196,22 @@ function verifyApplied(item: WorkItem, input: CreateWorkItemInput | UpdateWorkIt
   if (input.labels !== undefined) {
     const actual = (raw.labels ?? []).map((label) => typeof label === "string" ? label : label.name ?? "").sort();
     const expected = [...input.labels].sort();
-    if (JSON.stringify(actual) !== JSON.stringify(expected)) mismatches.push({ field: "labels", expected, actual });
+    if (!sameNames(actual, expected)) mismatches.push({ field: "labels", expected, actual });
   }
   if (input.assigneeIds !== undefined) {
     const actual = (raw.assignees ?? []).map((assignee) => assignee.login).sort();
     const expected = [...input.assigneeIds].sort();
-    if (JSON.stringify(actual) !== JSON.stringify(expected)) mismatches.push({ field: "assigneeIds", expected, actual });
+    if (!sameNames(actual, expected)) mismatches.push({ field: "assigneeIds", expected, actual });
   }
   if (input.state !== undefined) {
     const expected = githubState(input.state);
     if (raw.state !== expected.state || (expected.state_reason !== undefined && raw.state_reason !== expected.state_reason)) {
       mismatches.push({ field: "state", expected, actual: { state: raw.state, state_reason: raw.state_reason } });
     }
+  }
+  const expectedType = issueType(input);
+  if (expectedType !== undefined && raw.type?.name?.toLowerCase() !== expectedType.toLowerCase()) {
+    mismatches.push({ field: "kind", expected: expectedType, actual: raw.type?.name ?? null });
   }
   if (mismatches.length) {
     throw new WorkAuthorizationError("GitHub did not apply all requested fields; some fields require push access", {
@@ -214,14 +230,15 @@ function validateProject(project: string | undefined, owner: string, repo: strin
 
 export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapter {
   const fetcher = options.fetch ?? globalThis.fetch;
-  const base = (options.apiBaseUrl ?? "https://api.github.com").replace(/\/$/, "");
+  const base = (options.apiBaseUrl ?? DEFAULT_API_BASE_URL).replace(/\/$/, "");
+  const apiVersion = base === DEFAULT_API_BASE_URL ? API_VERSION : ENTERPRISE_API_VERSION;
   const repoPath = `/repos/${encodeURIComponent(options.owner)}/${encodeURIComponent(options.repo)}`;
   const request = async <T>(path: string, init: RequestInit = {}): Promise<{ body: T; response: Response }> => {
     const response = await providerFetch(fetcher, "github", "GitHub", `${base}${path}`, {
       ...init,
       headers: {
         accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
+        "x-github-api-version": apiVersion,
         ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
         ...(init.body ? { "content-type": "application/json" } : {}),
         ...init.headers,
@@ -235,6 +252,10 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
   const get = async (id: string, signal?: AbortSignal): Promise<WorkItem> => {
     const { body } = await request<GitHubIssue>(`${repoPath}/issues/${encodeURIComponent(id)}`, { ...(signal ? { signal } : {}) });
     if (body.pull_request) throw new WorkNotFoundError(`GitHub issue ${id} was not found`, { provider: "github" });
+    // Transferred issues redirect to another repository, which this adapter must not read or write.
+    if (/^\d+$/.test(id) && Number(id) !== body.number) {
+      throw new WorkNotFoundError(`GitHub issue ${id} was transferred to another repository`, { provider: "github", details: { url: body.html_url } });
+    }
     return mapIssue(body, options.owner, options.repo);
   };
 
@@ -284,9 +305,8 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
       if (input.description !== undefined) payload.body = input.description;
       if (input.assigneeIds !== undefined) payload.assignees = input.assigneeIds;
       if (input.labels !== undefined) payload.labels = input.labels;
-      if (input.kind !== undefined && input.kind !== "issue" && input.kind !== "other") {
-        payload.type = input.kind[0]!.toUpperCase() + input.kind.slice(1);
-      }
+      const type = issueType(input);
+      if (type !== undefined) payload.type = type;
       const { body } = await request<GitHubIssue>(`${repoPath}/issues`, { method: "POST", body: JSON.stringify(payload), ...(callOptions?.signal ? { signal: callOptions.signal } : {}) });
       if (input.state !== undefined) {
         const requested = githubState(input.state);

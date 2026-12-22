@@ -25,7 +25,7 @@ export interface LinearWorkAdapterOptions {
 
 interface LinearUser { id: string; name?: string; displayName?: string; email?: string; avatarUrl?: string }
 interface LinearState { id: string; name: string; type: string }
-interface LinearLabel { id: string; name: string; color?: string }
+interface LinearLabel { id: string; name: string; color?: string; isGroup?: boolean; team?: { id: string } | null }
 interface LinearIssue {
   id: string; identifier: string; title: string; description?: string | null; priority?: number;
   url?: string; createdAt: string; updatedAt: string; canceledAt?: string | null; completedAt?: string | null;
@@ -59,7 +59,7 @@ function mapState(value?: LinearState | null): WorkItemState {
     case "unstarted": return "unstarted";
     case "started": return "started";
     case "completed": return "completed";
-    case "canceled": case "cancelled": return "canceled";
+    case "canceled": case "cancelled": case "duplicate": return "canceled";
     default: return "unknown";
   }
 }
@@ -125,11 +125,19 @@ function errorCode(error: unknown): string | undefined {
     ? extensions.code : undefined;
 }
 
-/** Linear reports the request-quota reset as an epoch timestamp in milliseconds. */
+/**
+ * Linear sends Retry-After with rate-limit errors. Without it, the reset of the
+ * exhausted window applies: requests, complexity, or a single endpoint. Resets
+ * are epoch timestamps in milliseconds.
+ */
 function linearRetryAfter(response: Response): number | undefined {
-  const reset = response.headers.get("x-ratelimit-requests-reset")?.trim();
-  if (reset && Number.isFinite(Number(reset))) return Math.max(0, Number(reset) - Date.now());
-  return retryAfterMs(response);
+  const standard = retryAfterMs(response);
+  if (standard !== undefined) return standard;
+  const header = (name: string): string | undefined => response.headers.get(name)?.trim() || undefined;
+  const windows = ["endpoint-requests", "complexity", "requests"];
+  const exhausted = windows.find((name) => Number(header(`x-ratelimit-${name}-remaining`) ?? Number.NaN) <= 0) ?? "requests";
+  const reset = Number(header(`x-ratelimit-${exhausted}-reset`) ?? Number.NaN);
+  return Number.isFinite(reset) ? Math.max(0, reset - Date.now()) : undefined;
 }
 
 function linearError(status: number, errors: unknown[], response: Response): never {
@@ -143,14 +151,17 @@ function linearError(status: number, errors: unknown[], response: Response): nev
     const retry = linearRetryAfter(response);
     throw new WorkRateLimitError(message, { ...common, ...(retry === undefined ? {} : { retryAfterMs: retry }) });
   }
-  if (code === "NOT_FOUND") throw new WorkNotFoundError(message, common);
+  // Linear reports a missing entity as a generic input error, so the message is the only signal.
+  if (code === "NOT_FOUND" || /^entity not found\b/i.test(message)) throw new WorkNotFoundError(message, common);
   if (code === "CONFLICT") throw new WorkConflictError(message, common);
-  if (status === 400 || code === "BAD_USER_INPUT" || code === "INVALID_INPUT") throw new WorkValidationError(message, common);
+  if (status === 400 || code === "BAD_USER_INPUT" || code === "INVALID_INPUT" || code === "INPUT_ERROR") throw new WorkValidationError(message, common);
   throw new WorkError(message, { ...common, code: "provider" });
 }
 
 function stateTypes(input: WorkItemState | WorkItemState[]): string[] {
-  return (Array.isArray(input) ? input : [input]).flatMap((value) => value === "backlog" ? ["triage", "backlog"] : value === "unknown" ? [] : [value]);
+  return (Array.isArray(input) ? input : [input]).flatMap((value) => value === "backlog" ? ["triage", "backlog"]
+    : value === "canceled" ? ["canceled", "duplicate"]
+      : value === "unknown" ? [] : [value]);
 }
 
 function validateSingleAssignee(ids: string[] | undefined): void {
@@ -177,7 +188,11 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
     });
     let payload: { data?: T; errors?: unknown[] };
     try { payload = await response.json() as typeof payload; }
-    catch (cause) { throw new WorkError("Linear returned invalid JSON", { code: "provider", provider: "linear", status: response.status, cause }); }
+    catch (cause) {
+      // Proxies in front of the API answer throttled or rejected requests without a GraphQL body.
+      if ([401, 403, 429].includes(response.status)) linearError(response.status, [], response);
+      throw new WorkError("Linear returned invalid JSON", { code: "provider", provider: "linear", status: response.status, cause });
+    }
     if (!response.ok || payload.errors?.length) linearError(response.status, payload.errors ?? [], response);
     if (!payload.data) throw new WorkError("Linear response did not contain data", { code: "provider", provider: "linear", status: response.status });
     return payload.data;
@@ -189,28 +204,37 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
     return mapIssue(data.issue);
   };
 
-  const resolveState = async (value: string, signal?: AbortSignal): Promise<string> => {
+  const resolveState = async (value: string, teamId: string | undefined, signal?: AbortSignal): Promise<string> => {
     if (/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(value)) return value;
     const canonicalTypes = value === "backlog" ? ["triage", "backlog"]
       : ["unstarted", "started", "completed", "canceled"].includes(value.toLowerCase()) ? [value.toLowerCase()] : undefined;
     const data = await graphql<{ workflowStates: { nodes: LinearState[] } }>(
       `query WorkSdkStates($filter: WorkflowStateFilter) { workflowStates(filter: $filter, first: 20) { nodes { id name type } } }`,
-      { filter: { ...(canonicalTypes ? { type: { in: canonicalTypes } } : { name: { eqIgnoreCase: value } }), ...(options.teamId ? { team: { id: { eq: options.teamId } } } : {}) } }, signal,
+      { filter: { ...(canonicalTypes ? { type: { in: canonicalTypes } } : { name: { eqIgnoreCase: value } }), ...(teamId ? { team: { id: { eq: teamId } } } : {}) } }, signal,
     );
     if (data.workflowStates.nodes.length !== 1) throw new WorkValidationError(`Linear state '${value}' did not resolve uniquely`, { provider: "linear", details: { candidates: data.workflowStates.nodes } });
     return data.workflowStates.nodes[0]!.id;
   };
 
-  const resolveLabels = async (names: string[], signal?: AbortSignal): Promise<string[]> => {
+  const resolveLabels = async (names: string[], teamId: string | undefined, signal?: AbortSignal): Promise<string[]> => {
     if (!names.length) return [];
     const data = await graphql<{ issueLabels: { nodes: LinearLabel[] } }>(
-      `query WorkSdkLabels($filter: IssueLabelFilter) { issueLabels(filter: $filter, first: 100) { nodes { id name color } } }`,
+      `query WorkSdkLabels($filter: IssueLabelFilter) { issueLabels(filter: $filter, first: 250) { nodes { id name color isGroup team { id } } } }`,
       { filter: { or: names.map((name) => ({ name: { eqIgnoreCase: name } })) } }, signal,
     );
-    const byName = new Map(data.issueLabels.nodes.map((label) => [label.name.toLowerCase(), label.id]));
-    const missing = names.filter((name) => !byName.has(name.toLowerCase()));
+    // Teams can reuse a label name, and Linear rejects labels of unrelated teams. Label groups cannot be applied.
+    const assignable = data.issueLabels.nodes.filter((label) => !label.isGroup);
+    const candidates = new Map(names.map((name) => {
+      const matches = assignable.filter((label) => label.name.toLowerCase() === name.toLowerCase());
+      const own = matches.filter((label) => teamId !== undefined && label.team?.id === teamId);
+      const workspace = matches.filter((label) => !label.team);
+      return [name, own.length ? own : workspace.length ? workspace : matches] as const;
+    }));
+    const missing = names.filter((name) => !candidates.get(name)!.length);
     if (missing.length) throw new WorkValidationError("Some Linear labels were not found", { provider: "linear", details: { field: "labels", missing } });
-    return names.map((name) => byName.get(name.toLowerCase())!);
+    const ambiguous = names.filter((name) => candidates.get(name)!.length > 1);
+    if (ambiguous.length) throw new WorkValidationError("Some Linear labels exist in several teams", { provider: "linear", details: { field: "labels", ambiguous } });
+    return names.map((name) => candidates.get(name)![0]!.id);
   };
 
   return {
@@ -259,8 +283,8 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
       if (input.description !== undefined) createInput.description = input.description;
       if (input.project !== undefined) createInput.projectId = input.project;
       if (input.assigneeIds !== undefined) createInput.assigneeId = input.assigneeIds[0] ?? null;
-      if (input.labels !== undefined) createInput.labelIds = await resolveLabels(input.labels, callOptions?.signal);
-      if (input.state !== undefined) createInput.stateId = await resolveState(input.state, callOptions?.signal);
+      if (input.labels !== undefined) createInput.labelIds = await resolveLabels(input.labels, options.teamId, callOptions?.signal);
+      if (input.state !== undefined) createInput.stateId = await resolveState(input.state, options.teamId, callOptions?.signal);
       if (input.priority !== undefined) createInput.priority = priorityValue(input.priority);
       if (input.parentId !== undefined) createInput.parentId = input.parentId;
       const data = await graphql<{ issueCreate: { success: boolean; issue?: LinearIssue | null } }>(
@@ -277,12 +301,14 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
       if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
         throw new WorkConflictError("Linear issue changed after it was prepared", { provider: "linear", details: { expected: callOptions.expectedRevision, actual: current.revision } });
       }
+      // States and labels belong to the team of the issue, which can differ from the configured one.
+      const teamId = (current.raw as LinearIssue).team?.id ?? options.teamId;
       const updateInput: Record<string, unknown> = {};
       if (input.title !== undefined) updateInput.title = input.title;
       if (input.description !== undefined) updateInput.description = input.description;
       if (input.assigneeIds !== undefined) updateInput.assigneeId = input.assigneeIds[0] ?? null;
-      if (input.labels !== undefined) updateInput.labelIds = await resolveLabels(input.labels, callOptions?.signal);
-      if (input.state !== undefined) updateInput.stateId = await resolveState(input.state, callOptions?.signal);
+      if (input.labels !== undefined) updateInput.labelIds = await resolveLabels(input.labels, teamId, callOptions?.signal);
+      if (input.state !== undefined) updateInput.stateId = await resolveState(input.state, teamId, callOptions?.signal);
       if (input.priority !== undefined) updateInput.priority = priorityValue(input.priority);
       if (input.parentId !== undefined) updateInput.parentId = input.parentId;
       if (Object.keys(updateInput).length) {

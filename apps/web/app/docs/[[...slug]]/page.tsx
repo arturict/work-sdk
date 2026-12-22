@@ -20,7 +20,7 @@ export default async function DocPage(props: PageProps) {
   const page = source.getPage(params.slug);
   if (!page) notFound();
 
-  const MDX = page.data.body;
+  const { body: MDX, toc } = await page.data.load();
 
   return (
     <DocsPage
@@ -28,8 +28,8 @@ export default async function DocPage(props: PageProps) {
       className="docs-content"
       footer={{ enabled: false }}
       id="main-content"
-      tableOfContent={{ enabled: page.data.toc.length > 0 }}
-      toc={page.data.toc}
+      tableOfContent={{ enabled: toc.length > 0 }}
+      toc={toc}
     >
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription className="docs-lead">{page.data.description}</DocsDescription>

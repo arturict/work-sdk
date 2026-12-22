@@ -13,6 +13,11 @@ export interface JiraWorkAdapterOptions {
   email?: string;
   apiToken?: string;
   accessToken?: string;
+  /**
+   * Browser-facing site such as `https://acme.atlassian.net`, used for issue links when `baseUrl`
+   * is the `https://api.atlassian.com/ex/jira/{cloudId}` gateway. Defaults to `baseUrl`.
+   */
+  siteUrl?: string;
   /** Maps normalized priorities to tenant-specific or localized priority names. */
   priorityNameByCanonical?: Readonly<Partial<Record<"urgent" | "high" | "medium" | "low", string>>>;
   fetch?: WorkFetch;
@@ -40,8 +45,18 @@ const ERROR_MAPPING = { label: "Jira", notFound: "Jira resource was not found or
 function adfText(node: AdfNode | null | undefined): string {
   if (!node) return "";
   if (node.type === "text") return node.text ?? "";
+  if (node.type === "mention" || node.type === "emoji") return String(node.attrs?.text ?? node.attrs?.shortName ?? "");
+  if (node.type === "inlineCard" || node.type === "blockCard") return String(node.attrs?.url ?? "");
+  // Empty paragraphs are the blank lines written by toAdf; dropping them would lose text on a read-modify-write.
+  if (node.type === "doc") {
+    return (node.content ?? [])
+      .map((child) => ({ child, text: adfText(child) }))
+      .filter(({ child, text }) => text || child.type === "paragraph")
+      .map(({ text }) => text)
+      .join("\n");
+  }
   const content = (node.content ?? []).map(adfText);
-  if (["doc", "bulletList", "orderedList"].includes(node.type ?? "")) return content.filter(Boolean).join("\n");
+  if (["bulletList", "orderedList"].includes(node.type ?? "")) return content.filter(Boolean).join("\n");
   if (["paragraph", "heading", "listItem", "blockquote"].includes(node.type ?? "")) return content.join("");
   if (node.type === "hardBreak") return "\n";
   return content.join("");
@@ -118,13 +133,13 @@ function jiraRevision(value: JiraIssue): string {
   });
 }
 
-function mapIssue(value: JiraIssue, baseUrl: string): WorkItem {
+function mapIssue(value: JiraIssue, siteUrl: string | undefined): WorkItem {
   return {
     id: value.key, identifier: value.key, provider: "jira", kind: jiraKind(value), title: value.fields.summary,
     ...(value.fields.description ? { description: adfText(value.fields.description) } : {}), state: jiraState(value),
     stateName: value.fields.status?.name ?? "Unknown", priority: jiraPriority(value.fields.priority),
     ...(value.fields.priority?.name ? { priorityName: value.fields.priority.name } : {}),
-    url: `${baseUrl}/browse/${encodeURIComponent(value.key)}`,
+    ...(siteUrl ? { url: `${siteUrl}/browse/${encodeURIComponent(value.key)}` } : {}),
     ...(value.fields.project ? { project: { id: value.fields.project.id, key: value.fields.project.key, name: value.fields.project.name, provider: "jira" as const, raw: value.fields.project } } : {}),
     assignees: value.fields.assignee ? [jiraUser(value.fields.assignee)] : [],
     labels: (value.fields.labels ?? []).map((name) => ({ name })),
@@ -139,6 +154,8 @@ function mapComment(value: JiraComment): WorkComment {
     createdAt: value.created, ...(value.updated ? { updatedAt: value.updated } : {}), ...(value.self ? { url: value.self } : {}), raw: value,
   };
 }
+
+const UNFILTERED_JQL = 'created >= "1970-01-01" ORDER BY updated DESC';
 
 function escapeJql(value: string): string { return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`; }
 
@@ -167,6 +184,8 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
   }
   const fetcher = options.fetch ?? globalThis.fetch;
   const base = options.baseUrl.replace(/\/$/, "");
+  // The OAuth gateway serves no pages, so a browse link built from it would be broken.
+  const site = options.siteUrl?.replace(/\/$/, "") ?? (/^https:\/\/api\.atlassian\.com\//i.test(base) ? undefined : base);
   const authorization = options.accessToken ? `Bearer ${options.accessToken}`
     : options.email && options.apiToken ? `Basic ${Buffer.from(`${options.email}:${options.apiToken}`).toString("base64")}` : undefined;
   const request = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
@@ -181,7 +200,7 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
 
   const get = async (id: string, signal?: AbortSignal): Promise<WorkItem> => {
     const fields = "summary,description,status,resolution,priority,assignee,labels,project,issuetype,parent,created,updated";
-    return mapIssue(await request<JiraIssue>(`/rest/api/3/issue/${encodeURIComponent(id)}?fields=${fields}`, { ...(signal ? { signal } : {}) }), base);
+    return mapIssue(await request<JiraIssue>(`/rest/api/3/issue/${encodeURIComponent(id)}?fields=${fields}`, { ...(signal ? { signal } : {}) }), site);
   };
 
   const transition = async (id: string, requested: string, signal?: AbortSignal): Promise<void> => {
@@ -235,7 +254,8 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
         if (stateClauses.length) clauses.push(`(${stateClauses.join(" OR ")})`);
       }
       const payload = {
-        jql: clauses.length ? clauses.join(" AND ") : "ORDER BY updated DESC", maxResults: limit,
+        // The enhanced search endpoint rejects unbounded JQL, so an unfiltered list still needs a restriction.
+        jql: clauses.length ? clauses.join(" AND ") : UNFILTERED_JQL, maxResults: limit,
         ...(input.cursor ? { nextPageToken: input.cursor } : {}),
         fields: ["summary", "description", "status", "resolution", "priority", "assignee", "labels", "project", "issuetype", "parent", "created", "updated"],
       };
@@ -247,7 +267,7 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
         : new Set(Array.isArray(input.state) ? input.state : [input.state]);
       return {
         items: data.issues
-          .map((item) => mapIssue(item, base))
+          .map((item) => mapIssue(item, site))
           .filter((item) => requestedStates?.has(item.state) ?? true),
         ...(!data.isLast && data.nextPageToken ? { nextCursor: data.nextPageToken } : {}),
       };

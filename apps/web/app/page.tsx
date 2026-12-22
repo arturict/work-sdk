@@ -123,7 +123,7 @@ export default function HomePage() {
             </div>
             <dl className="hero-metrics" aria-label="Project quality">
               <div><dt>5</dt><dd>adapters</dd></div>
-              <div><dt>211</dt><dd>tests</dd></div>
+              <div><dt>230</dt><dd>tests</dd></div>
               <div><dt>0</dt><dd>runtime deps</dd></div>
             </dl>
           </div>
@@ -205,7 +205,7 @@ export default function HomePage() {
           </article>
           <article className="feature-typed">
             <CheckIcon /><h3>Strictly typed</h3><p>ESM and CommonJS builds, zero runtime dependencies, Node.js 20+.</p>
-            <dl className="typed-stats"><div><dt>0</dt><dd>runtime deps</dd></div><div><dt>211</dt><dd>tests</dd></div><div><dt>20+</dt><dd>Node.js</dd></div></dl>
+            <dl className="typed-stats"><div><dt>0</dt><dd>runtime deps</dd></div><div><dt>230</dt><dd>tests</dd></div><div><dt>20+</dt><dd>Node.js</dd></div></dl>
           </article>
         </div>
       </section>

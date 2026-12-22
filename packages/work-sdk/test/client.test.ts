@@ -524,4 +524,14 @@ describe("commit", () => {
     await expect(client.prepareCreate({ title: 5 } as unknown as CreateWorkItemInput)).rejects.toBeInstanceOf(WorkValidationError);
     expect(adapter.calls).toHaveLength(0);
   });
+
+  it("treats reordered labels and assignees as unchanged", async () => {
+    const adapter = memoryWorkAdapter({ items: [workItemFixture({ id: "item-1", labels: [{ name: "bug" }, { name: "api" }] })] });
+    const client = createWorkClient({ adapter });
+    const change = await client.prepareUpdate("item-1", { labels: ["api", "bug"] });
+    expect(change.changes).toEqual([]);
+    expect(change.input).toEqual({ labels: ["api", "bug"] });
+    await client.commit(change);
+    expect(adapter.calls.filter((call) => call.operation === "update")).toHaveLength(0);
+  });
 });

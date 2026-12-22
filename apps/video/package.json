@@ -5,18 +5,18 @@
   "license": "UNLICENSED",
   "private": true,
   "dependencies": {
-    "@remotion/cli": "4.0.499",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
-    "remotion": "4.0.499"
+    "@remotion/cli": "4.0.550",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.550"
   },
   "devDependencies": {
-    "@remotion/eslint-config-flat": "4.0.499",
-    "@types/react": "19.2.7",
-    "@types/web": "0.0.166",
-    "eslint": "9.19.0",
-    "prettier": "3.8.1",
-    "typescript": "5.9.3"
+    "@remotion/eslint-config-flat": "4.0.550",
+    "@types/react": "19.3.4",
+    "@types/web": "0.0.369",
+    "eslint": "10.17.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3"
   },
   "scripts": {
     "dev": "remotion studio",

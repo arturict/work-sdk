@@ -71,6 +71,10 @@ await work.commit(change, {
 
 Set `allowCreateLabels: true` only when the application policy explicitly allows label creation. The option changes a safety boundary and should not be enabled merely to suppress validation errors.
 
+## Quick actions [#quick-actions]
+
+GitLab runs [quick actions](https://docs.gitlab.com/user/project/quick_actions/) such as `/close` when they start a line of a comment or description, and removes them from the stored text. The adapter cannot switch this off. If GitLab ran commands from a comment, the commit fails with `WorkAmbiguousCommitError` and the provider response in its cause, because the side effects already happened. Escape or remove leading slashes from untrusted text before preparing a comment.
+
 ## Issue types [#types]
 
 GitLab REST exposes `issue`, `task`, `incident`, and `test_case`. Work SDK maps issue and task directly. Bug, story, epic, and subtask have no universal GitLab equivalent and fail unless you configure an explicit map.

@@ -29,6 +29,7 @@ export const work = createWorkClient({
 | Option | Type | Behavior |
 | --- | --- | --- |
 | `baseUrl` | `string` | Jira Cloud tenant root without a trailing REST path. |
+| `siteUrl` | `string` | Browser-facing site used for issue links when `baseUrl` is the `api.atlassian.com` gateway. Defaults to `baseUrl`. |
 | `projectKey` | `string` | Default project for creates and search. |
 | `email` | `string` | Atlassian account email for basic authentication (paired with `apiToken`). |
 | `apiToken` | `string` | Atlassian API token for basic authentication (paired with `email`). |
@@ -39,6 +40,8 @@ export const work = createWorkClient({
 ## Authentication [#auth]
 
 Basic authentication uses the Atlassian account email and an API token, not the account password. OAuth 2.0 applications can provide a bearer token through `accessToken`; configure either `accessToken` or `email`/`apiToken`, not both.
+
+OAuth 2.0 (3LO) tokens and API tokens with scopes only work through the Atlassian gateway. Set `baseUrl` to `https://api.atlassian.com/ex/jira/{cloudId}` and `siteUrl` to your tenant root; without `siteUrl`, returned items have no `url`.
 
 <Callout type="info">
 Jira API tokens often span more projects than an individual tool needs. Run the client in a server boundary and use a dedicated account with the narrowest practical project permissions.
@@ -56,7 +59,7 @@ If no unambiguous transition exists, preparation or commit fails instead of choo
 
 | Work SDK | Jira Cloud | Behavior |
 | --- | --- | --- |
-| description | ADF document | Plain text is converted conservatively. |
+| description | ADF document | Plain text is converted conservatively. Line breaks and blank lines survive a round trip. |
 | comment | ADF document | The normalized body remains plain text. |
 | priority | priority name / ID | Resolved against tenant metadata; override names with `priorityNameByCanonical`. |
 | parentId | parent issue key | Supported when the issue type allows it. |

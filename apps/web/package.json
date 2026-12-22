@@ -8,27 +8,26 @@
     "start": "next start",
     "check": "tsc --noEmit",
     "test": "node --test tests/*.test.mjs",
-    "clean": "rimraf .next",
-    "postinstall": "fumadocs-mdx"
+    "clean": "rimraf .next"
   },
   "dependencies": {
     "@types/mdx": "^2.0.14",
     "@vercel/analytics": "^2.0.1",
-    "fumadocs-core": "16.12.1",
-    "fumadocs-mdx": "^15.2.3",
-    "fumadocs-ui": "16.12.1",
-    "next": "^16.2.11",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0",
-    "zod": "^4.4.3"
+    "fumadocs-core": "17.0.3",
+    "fumadocs-mdx": "^16.1.6",
+    "fumadocs-ui": "17.0.3",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "4.3.3",
+    "@tailwindcss/postcss": "4.3.5",
     "@types/node": "^24.10.0",
-    "@types/react": "^19.2.0",
-    "@types/react-dom": "^19.2.0",
-    "rimraf": "^6.0.1",
-    "tailwindcss": "4.3.3",
-    "typescript": "^5.9.3"
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "rimraf": "^6.1.6",
+    "tailwindcss": "4.3.5",
+    "typescript": "^6.0.3"
   }
 }

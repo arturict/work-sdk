@@ -6,11 +6,13 @@ GitHub Issues has an open/closed lifecycle with optional state reasons. It suppo
 
 GitHub attaches rate-limit headers to ordinary responses, so the adapter reports `WorkRateLimitError` only for HTTP 429, an exhausted quota (`x-ratelimit-remaining: 0`), or an explicit `Retry-After`. Every other 403 is an authorization error.
 
+GitHub redirects a transferred issue to its new repository. The adapter compares the issue number and rejects the redirected item, so a prepared change never lands in another repository.
+
 GitHub does not document general idempotency for issue mutations. Use a durable `IdempotencyStore` in distributed applications.
 
 ## Linear
 
-Linear uses GraphQL, cursor pagination, Markdown descriptions, arbitrary workflow states, one primary assignee, and a fixed priority scale: none, urgent, high, medium, low. The adapter maps this scale without guessing. An adapter without `teamId` is explicitly read/update-only and reports `capabilities.create: false`.
+Linear uses GraphQL, cursor pagination, Markdown descriptions, arbitrary workflow states, one primary assignee, and a fixed priority scale: none, urgent, high, medium, low. The adapter maps this scale without guessing. The `duplicate` state type maps to `canceled`. Updates resolve state and label names in the team of the issue. An adapter without `teamId` is explicitly read/update-only and reports `capabilities.create: false`.
 
 ## GitLab
 
@@ -18,11 +20,13 @@ GitLab Issues has an opened/closed lifecycle, Markdown descriptions and notes, n
 
 GitLab creates missing labels as a side effect of issue writes. Work SDK rejects unknown labels by default and requires `allowCreateLabels: true` for that behavior. Multiple assignees are tier-dependent and remain disabled unless `multipleAssignees: true` is configured. Bug, story, epic, and subtask mappings must be explicit through `issueTypeByKind`; the adapter never silently flattens them.
 
+GitLab executes quick actions found in notes and descriptions. A comment that was not stored unchanged because of them is reported as a failure, never as a normal comment.
+
 GitLab does not expose an atomic issue revision precondition through the REST issue endpoint. The adapter re-reads and compares an opaque revision immediately before an update, but a small race window remains between that read and the PUT request. Closed-state creation is rejected because GitLab's documented create endpoint does not accept the update-only `state_event` parameter.
 
 ## Jira Cloud
 
-Jira is metadata- and workflow-driven. Status changes use available transitions rather than normal issue edits. Descriptions and comments use Atlassian Document Format, so the adapter performs a conservative Markdown-compatible text conversion and retains native payloads on returned objects.
+Jira is metadata- and workflow-driven. Search requires bounded JQL, so an unfiltered `list` sends a `created` restriction that matches every issue. Status changes use available transitions rather than normal issue edits. Descriptions and comments use Atlassian Document Format, so the adapter performs a conservative Markdown-compatible text conversion and retains native payloads on returned objects.
 
 Projects, issue types, editable fields, priorities, and transitions can vary by tenant and user permissions. Capability flags describe the adapter surface; an individual operation may still be rejected by provider metadata or authorization. Configure localized or custom priority names with `priorityNameByCanonical`. A canonical state that matches multiple available transitions fails as ambiguous instead of selecting the first workflow edge.
 
