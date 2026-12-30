@@ -10,7 +10,7 @@ export function SiteHeader() {
         <Link aria-label="Work SDK home" className="brand" href="/">
           <LogoMark />
           <span>Work SDK</span>
-          <span className="version-chip">v0.6</span>
+          <span className="version-chip">v0.7</span>
         </Link>
         <div className="nav-links">
           <Link href="/docs">Docs</Link>
@@ -37,7 +37,7 @@ export function SiteFooter() {
             <span>Work SDK</span>
           </Link>
           <p className="footer-note">The safe write layer for coding agents.</p>
-          <p className="footer-status"><span aria-hidden="true" className="footer-status-dot" />v0.6 · Node.js 20+ · 0 runtime deps</p>
+          <p className="footer-status"><span aria-hidden="true" className="footer-status-dot" />v0.7 · Node.js 20+ · 0 runtime deps</p>
         </div>
         <nav className="footer-links" aria-label="Project links">
           <div>
