@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { WorkValidationError } from "./errors.js";
-import type { WorkProvider } from "./types.js";
+import type { UpdateWorkItemInput, WorkProvider } from "./types.js";
 
 export function stableStringify(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
@@ -30,6 +30,40 @@ export function withoutUndefined<T extends object>(value: T): T {
 export function sameNames(left: readonly string[], right: readonly string[]): boolean {
   const normalize = (names: readonly string[]): string[] => [...new Set(names.map((name) => name.trim().toLowerCase()))].sort();
   return stableStringify(normalize(left)) === stableStringify(normalize(right));
+}
+
+type LabelInput = Pick<UpdateWorkItemInput, "labels" | "addLabels" | "removeLabels">;
+
+function sameLabel(left: string, right: string, ignoreCase: boolean): boolean {
+  return left === right || (ignoreCase && left.toLowerCase() === right.toLowerCase());
+}
+
+/** Rejects label changes that contradict each other, before anything is read. */
+export function assertLabelChanges(input: LabelInput, ignoreCase: boolean, provider: WorkProvider): void {
+  const { labels, addLabels, removeLabels } = input;
+  if (addLabels === undefined && removeLabels === undefined) return;
+  if (labels !== undefined) throw new WorkValidationError("Use either labels or addLabels and removeLabels, not both", { provider, details: { field: "labels" } });
+  for (const [field, names] of [["addLabels", addLabels], ["removeLabels", removeLabels]] as const) {
+    for (const name of names ?? []) assertNonEmpty(name, field);
+  }
+  const both = addLabels?.filter((name) => removeLabels?.some((other) => sameLabel(name, other, ignoreCase)));
+  if (both?.length) throw new WorkValidationError(`Cannot add and remove the same label: ${both.join(", ")}`, { provider, details: { field: "labels", labels: both } });
+}
+
+/** What really has to change on an item, with removed labels in the spelling the item uses, and the resulting set. */
+export function labelChanges(current: readonly string[], input: LabelInput, ignoreCase: boolean): { add: string[]; remove: string[]; after: string[] } {
+  const add: string[] = [];
+  for (const name of input.addLabels ?? []) {
+    if (![...current, ...add].some((existing) => sameLabel(existing, name, ignoreCase))) add.push(name);
+  }
+  const remove = current.filter((existing) => input.removeLabels?.some((name) => sameLabel(existing, name, ignoreCase)));
+  return { add, remove, after: [...current.filter((name) => !remove.includes(name)), ...add] };
+}
+
+/** Turns added and removed labels into the complete set, for providers that can only replace it. */
+export function withAllLabels<T extends LabelInput>(input: T, current: readonly string[], ignoreCase: boolean): Omit<T, "addLabels" | "removeLabels"> {
+  const { addLabels, removeLabels, ...rest } = input;
+  return addLabels === undefined && removeLabels === undefined ? rest : { ...rest, labels: labelChanges(current, input, ignoreCase).after };
 }
 
 export function assertNonEmpty(value: unknown, field: string): asserts value is string {

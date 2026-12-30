@@ -6,7 +6,7 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { afterCreate, httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
-import { cursorNumber, fingerprint, pageLimit, requiredOption } from "./internal.js";
+import { assertLabelChanges, cursorNumber, fingerprint, pageLimit, requiredOption } from "./internal.js";
 import { gitlabKind, gitlabState } from "./mapping.js";
 import type {
   AddCommentInput,
@@ -262,6 +262,13 @@ function verifyApplied(
     const actual = item.labels.map((entry) => entry.name).sort();
     if (JSON.stringify(expected) !== JSON.stringify(actual)) mismatches.push({ field: "labels", expected, actual });
   }
+  const { addLabels = [], removeLabels = [] } = input as UpdateWorkItemInput;
+  if (addLabels.length || removeLabels.length) {
+    const actual = item.labels.map((entry) => entry.name);
+    const missing = addLabels.filter((name) => !actual.includes(name));
+    const remaining = removeLabels.filter((name) => actual.includes(name));
+    if (missing.length || remaining.length) mismatches.push({ field: "labels", expected: { addLabels, removeLabels }, actual });
+  }
   if (input.assigneeIds !== undefined) {
     const expected = [...input.assigneeIds].sort();
     const actual = item.assignees.map((entry) => entry.id).sort();
@@ -376,12 +383,15 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> => {
     rejectUnsupported(input);
-    await validateLabels(input.labels, signal);
+    const { addLabels, removeLabels } = input as UpdateWorkItemInput;
+    await validateLabels(input.labels ?? addLabels, signal);
     const payload: Record<string, unknown> = {};
     if (input.title !== undefined) payload.title = input.title;
     if (input.description !== undefined) payload.description = input.description;
     if (input.assigneeIds !== undefined) payload.assignee_ids = assigneeIds(input.assigneeIds, options.multipleAssignees ?? false);
     if (input.labels !== undefined) payload.labels = input.labels.join(",");
+    if (addLabels?.length) payload.add_labels = addLabels.join(",");
+    if (removeLabels?.length) payload.remove_labels = removeLabels.join(",");
     if (input.state !== undefined) payload.state_event = stateEvent(input.state);
     return payload;
   };
@@ -394,6 +404,7 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
       comments: true,
       listComments: true,
       labels: true,
+      labelChanges: { ignoreCase: false },
       multipleAssignees: options.multipleAssignees ?? false,
       priorities: false,
       parentLinks: false,
@@ -477,6 +488,7 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
     update(id, input, callOptions) {
       return trackWrites(async (send) => {
         throwIfAborted(callOptions?.signal);
+        assertLabelChanges(input, false, "gitlab");
         const current = await get(id, callOptions?.signal);
         if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
           throw new WorkConflictError("GitLab issue changed after it was prepared", {

@@ -82,6 +82,9 @@ describe("demo mode", () => {
     expect(created.json()).toMatchObject({ status: "committed", demo: true, item: { identifier: "DEMO-4", priority: "high" } });
     const updated = await run(["update", "DEMO-1", "--state", "completed", "--clear-labels", "--demo", "--yes", "--json"]);
     expect(updated.json()).toMatchObject({ status: "committed", item: { state: "completed", labels: [] } });
+    const labelled = await run(["update", "DEMO-1", "--add-label", "new", "--add-label", "x", "--remove-label", "absent", "--demo", "--yes", "--json"]);
+    expect(labelled.json().item.labels.map((label: { name: string }) => label.name)).toEqual(expect.arrayContaining(["new", "x"]));
+    expect(labelled.json().item.labels.length).toBeGreaterThan(2);
     const commented = await run(["comment", "DEMO-1", "--body-file", "-", "--demo", "--yes", "--json"]);
     expect(commented.json()).toMatchObject({ status: "committed", comment: { body: "from stdin" } });
   });
@@ -382,6 +385,7 @@ describe("usage", () => {
     [["create", "--title", "x", "--kind", "wish", "--demo"], "--kind must be one of"],
     [["update", "DEMO-1", "--demo"], "at least one field"],
     [["update", "DEMO-1", "--label", "x", "--clear-labels", "--demo"], "either --label or --clear-labels"],
+    [["update", "DEMO-1", "--clear-labels", "--add-label", "x", "--demo"], "replace every label"],
     [["comment", "DEMO-1", "--demo"], "comment needs --body"],
     [["comment", "DEMO-1", "--body-file", "/does/not/exist", "--demo"], "Cannot read"],
     [["list", "--nope", "--demo"], "--nope"],

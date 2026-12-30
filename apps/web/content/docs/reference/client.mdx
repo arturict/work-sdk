@@ -97,6 +97,12 @@ if (change.duplicates?.length) return change.duplicates[0].url; // already there
 
 A comment with the same text adds a `possible_duplicate` warning, so `commit` needs `acceptWarnings: true` to post it again. A commit with an idempotency key looks up the key first and returns the stored receipt if that key posted the comment. The check ignores line endings, trailing spaces, the bullet character, and backslash escapes, which trackers rewrite. It costs a few more requests and cannot replace a key: two processes that check at the same moment both find nothing.
 
+```ts title="labels.ts"
+const change = await work.prepareUpdate("123", { addLabels: ["ready"], removeLabels: ["triage"] });
+```
+
+`labels` replaces the complete set. `addLabels` and `removeLabels` change single labels and leave the others alone; `changes` still shows the complete set before and after. A label that is already there, or already gone, is skipped. Combining them with `labels`, or adding and removing the same label, is a `WorkValidationError`. Upper and lower case count only where the provider distinguishes them, which GitLab and Jira do.
+
 Fields set to `undefined` are treated as absent: they never appear in `input` or `changes`, and an update that contains only undefined fields is rejected with `WorkValidationError`.
 
 ## `commit(change, options?)` [#commit]

@@ -6,7 +6,9 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { throwIfAborted } from "./http.js";
-import { assertLimit, assertNonEmpty, changeId, fingerprint, sameComment, stableStringify, withoutUndefined } from "./internal.js";
+import {
+  assertLabelChanges, assertLimit, assertNonEmpty, changeId, fingerprint, labelChanges, sameComment, stableStringify, withAllLabels, withoutUndefined,
+} from "./internal.js";
 import { MemoryIdempotencyStore } from "./store.js";
 import type {
   AddCommentInput,
@@ -82,14 +84,29 @@ function comparable(field: string, value: unknown): unknown {
   return (field === "labels" || field === "assigneeIds") && Array.isArray(value) ? [...value].sort() : value;
 }
 
-function changesForUpdate(current: WorkItem, input: UpdateWorkItemInput): WorkChangeField[] {
+const labelNames = (item: WorkItem): string[] => item.labels.map((label) => label.name);
+
+/**
+ * What the adapter has to send. The plan keeps the labels as they were requested, so that a repeated request with
+ * the same key is recognized although the item has the label by then.
+ */
+function effectiveUpdate(adapter: WorkAdapter, current: WorkItem, input: UpdateWorkItemInput): UpdateWorkItemInput {
+  const { labelChanges: native } = adapter.capabilities;
+  if (!native) return withAllLabels(input, labelNames(current), false);
+  const { addLabels: _add, removeLabels: _remove, ...rest } = input;
+  const { add, remove } = labelChanges(labelNames(current), input, native.ignoreCase);
+  return { ...rest, ...(add.length ? { addLabels: add } : {}), ...(remove.length ? { removeLabels: remove } : {}) };
+}
+
+function changesForUpdate(current: WorkItem, requested: UpdateWorkItemInput, ignoreCase: boolean): WorkChangeField[] {
+  const input: UpdateWorkItemInput = withAllLabels(requested, labelNames(current), ignoreCase);
   const fields: Array<[keyof UpdateWorkItemInput, unknown]> = [
     ["title", current.title],
     ["description", current.description],
     ["state", current.stateName],
     ["priority", current.priority],
     ["assigneeIds", current.assignees.map((user) => user.id)],
-    ["labels", current.labels.map((label) => label.name)],
+    ["labels", labelNames(current)],
     ["parentId", current.parentId],
   ];
   return fields
@@ -110,6 +127,9 @@ function warningsFor(adapter: WorkAdapter, input: CreateWorkItemInput | UpdateWo
     }
   };
   unsupported("labels", "labels");
+  if (("addLabels" in input || "removeLabels" in input) && !adapter.capabilities.labels) {
+    warnings.push({ code: "unsupported_field", field: "labels", message: `${adapter.provider} does not support labels` });
+  }
   unsupported("priority", "priorities");
   unsupported("parentId", "parentLinks");
   unsupported("state", "states");
@@ -271,8 +291,10 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       const update = withoutUndefined(structuredClone(input));
       if (Object.keys(update).length === 0) throw new WorkValidationError("Update must contain at least one field");
       if (update.title !== undefined) assertNonEmpty(update.title, "title");
+      const ignoreCase = adapter.capabilities.labelChanges?.ignoreCase ?? false;
+      assertLabelChanges(update, ignoreCase, adapter.provider);
       const current = await adapter.get(id, callOptions);
-      const changes = changesForUpdate(current, update);
+      const changes = changesForUpdate(current, update, ignoreCase);
       return prepared({
         action: "update",
         provider: adapter.provider,
@@ -403,7 +425,7 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
               if (change.changes.length === 0) item = current;
               else {
                 startMutation();
-                item = await adapter.update(targetId, change.input, {
+                item = await adapter.update(targetId, effectiveUpdate(adapter, current, change.input), {
                   expectedRevision: change.expectedRevision,
                   ...(commitOptions.signal ? { signal: commitOptions.signal } : {}),
                 });

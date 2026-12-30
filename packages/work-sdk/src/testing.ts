@@ -5,7 +5,7 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { throwIfAborted, trackWrites } from "./http.js";
-import { pageLimit } from "./internal.js";
+import { assertLabelChanges, pageLimit, withAllLabels } from "./internal.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
@@ -28,6 +28,7 @@ export const fullWorkCapabilities: Readonly<WorkCapabilities> = Object.freeze({
   comments: true,
   listComments: true,
   labels: true,
+  labelChanges: Object.freeze({ ignoreCase: false }),
   multipleAssignees: true,
   priorities: true,
   parentLinks: true,
@@ -237,18 +238,20 @@ export function memoryWorkAdapter(options: MemoryWorkAdapterOptions = {}): Memor
       });
     },
 
-    update(id, input, callOptions) {
+    update(id, changes, callOptions) {
       return trackWrites(async () => {
         throwIfAborted(callOptions?.signal);
         calls.push({
           operation: "update",
           id,
-          input: structuredClone(input),
+          input: structuredClone(changes),
           expectedRevision: callOptions?.expectedRevision,
           signal: callOptions?.signal,
         });
         if (!capabilities.update) unsupported(provider, "updating items");
         const current = find(id);
+        assertLabelChanges(changes, false, provider);
+        const input = withAllLabels(changes, current.labels.map((label) => label.name), false);
         if (callOptions?.expectedRevision && callOptions.expectedRevision !== current.revision) {
           throw new WorkConflictError(
             `Expected revision ${callOptions.expectedRevision}, received ${current.revision}`,
