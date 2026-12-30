@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -19,6 +19,51 @@ async function smokeMcp(bin, env) {
   } finally {
     await client.close();
   }
+}
+
+/** Real processes compete for the same keys, and one dies in the middle of a write. */
+async function smokeFileStore(temp) {
+  const log = join(temp, "writes.log");
+  const directory = join(temp, "state");
+  writeFileSync(join(temp, "worker.mjs"), `
+    import { appendFileSync } from "node:fs";
+    import { createWorkClient } from "work-sdk";
+    import { FileIdempotencyStore } from "work-sdk/file-store";
+    import { memoryWorkAdapter, workItemFixture } from "work-sdk/testing";
+    const [,, mode, start] = process.argv;
+    const memory = memoryWorkAdapter();
+    const adapter = { ...memory, get: async (id) => workItemFixture({ id }), create: async (input) => {
+      appendFileSync(${JSON.stringify(log)}, input.title + "\\n");
+      if (mode === "crash") process.kill(process.pid, "SIGKILL");
+      return memory.create(input);
+    } };
+    const work = createWorkClient({ adapter, idempotencyStore: new FileIdempotencyStore({ scope: "smoke", directory: ${JSON.stringify(directory)} }) });
+    const commit = async (key) => {
+      try { return (await work.commit(await work.prepareCreate({ title: key }), { idempotencyKey: key })).replayed ? "replayed" : "written"; }
+      catch (error) { return error.code ?? String(error); }
+    };
+    while (Date.now() < Number(start)) { /* Every process starts at the same moment. */ }
+    const results = [];
+    if (mode === "race") for (let key = 0; key < 50; key++) results.push(await commit("key-" + key));
+    else results.push(await commit("crash"));
+    console.log(JSON.stringify(results));
+  `);
+  const run = (mode, start = 0) => new Promise((done, fail) => {
+    const child = spawn(process.execPath, ["worker.mjs", mode, String(start)], { cwd: temp, stdio: ["ignore", "pipe", "inherit"] });
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.on("error", fail);
+    child.on("close", () => done(output ? JSON.parse(output) : undefined));
+  });
+  const results = (await Promise.all(Array.from({ length: 6 }, () => run("race", Date.now() + 1_500)))).flat();
+  const writes = readFileSync(log, "utf8").trim().split("\n");
+  const unexpected = results.filter((result) => !["written", "replayed", "in_flight"].includes(result));
+  if (writes.length !== 50 || new Set(writes).size !== 50 || results.filter((result) => result === "written").length !== 50 || unexpected.length) {
+    throw new Error(`Processes shared keys wrongly: ${writes.length} writes, ${JSON.stringify(unexpected)}`);
+  }
+  if (await run("crash") !== undefined) throw new Error("The crashing process did not crash");
+  const [after] = await run("again");
+  if (after !== "ambiguous") throw new Error(`After a crash the key was ${after}`);
 }
 
 const cwd = resolve(import.meta.dirname, "..");
@@ -47,14 +92,15 @@ try {
     import { linear } from "work-sdk/linear";
     import { jira } from "work-sdk/jira";
     import { azureDevOps } from "work-sdk/azure-devops";
+    import { FileIdempotencyStore } from "work-sdk/file-store";
     import { memoryWorkAdapter } from "work-sdk/testing";
     import { verifyWebhook } from "work-sdk/webhooks";
     const client = createWorkClient({ adapter: memoryWorkAdapter(), idempotencyStore: new MemoryIdempotencyStore() });
-    if (client.provider !== "memory" || !github || !gitlab || !linear || !jira || !azureDevOps || !verifyWebhook) process.exit(1);
+    if (client.provider !== "memory" || !github || !gitlab || !linear || !jira || !azureDevOps || !verifyWebhook || !FileIdempotencyStore) process.exit(1);
   `;
   writeFileSync(join(temp, "smoke.mjs"), smoke);
   execFileSync(process.execPath, ["smoke.mjs"], { cwd: temp, stdio: "pipe" });
-  const entries = ["work-sdk", ...["github", "gitlab", "linear", "jira", "azure-devops", "testing", "webhooks"].map((name) => `work-sdk/${name}`)];
+  const entries = ["work-sdk", ...["github", "gitlab", "linear", "jira", "azure-devops", "file-store", "testing", "webhooks"].map((name) => `work-sdk/${name}`)];
   writeFileSync(join(temp, "smoke.cjs"), `
     const { createWorkClient, WorkAuthenticationError, WorkNotFoundError } = require("work-sdk");
     const { memoryWorkAdapter } = require("work-sdk/testing");
@@ -88,6 +134,7 @@ try {
   expectCli(["doctor"], 2, /GITHUB_REPOSITORY/);
   execFileSync(npm, [...npmPrefix, "exec", "--offline", "--", "work-sdk", "list", "--demo"], { cwd: temp, stdio: "pipe" });
   await smokeMcp(bin, clean);
+  await smokeFileStore(temp);
   // The first sample in the README promises to run as it is.
   const [, sample] = readFileSync(join(temp, "node_modules", "work-sdk", "README.md"), "utf8").match(/```js\r?\n([\s\S]*?)```/);
   writeFileSync(join(temp, "demo.mjs"), sample);

@@ -43,7 +43,7 @@ Provider support is explicit. Capabilities cover create, update, comments, listi
 
 ## Idempotency
 
-Idempotency is a core contract because not every provider offers a documented native primitive. The built-in memory store is suitable for scripts and tests. Production distributed systems implement the atomic `acquire → complete | abandon` protocol using a transactional database, compare-and-swap, or conditional durable write. An uncertain provider response becomes an `ambiguous` record and cannot be retried until reconciliation resolves it. `trackWrites` in `http.ts` decides what is uncertain: every mutating request of an adapter passes through it, and only a refusal of the first one releases the key.
+Idempotency is a core contract because not every provider offers a documented native primitive. The built-in memory store is suitable for scripts and tests. `work-sdk/file-store` shares keys between processes on one machine. Distributed systems implement the atomic `acquire → complete | abandon` protocol using a transactional database, compare-and-swap, or conditional durable write. An uncertain provider response becomes an `ambiguous` record and cannot be retried until reconciliation resolves it. `trackWrites` in `http.ts` decides what is uncertain: every mutating request of an adapter passes through it, and only a refusal of the first one releases the key.
 
 ## Package boundaries
 
@@ -55,6 +55,7 @@ The v0.x line publishes one zero-runtime-dependency package with stable subpath 
 - `work-sdk/linear` — Linear adapter
 - `work-sdk/jira` — Jira Cloud adapter
 - `work-sdk/azure-devops` — Azure DevOps Boards adapter
+- `work-sdk/file-store` — idempotency store in files for several processes on one machine; separate because it needs `node:fs`
 - `work-sdk/webhooks` — webhook verification and one event type for the five providers
 - `work-sdk/testing` — fixtures and adapter testing utilities
 

@@ -18,6 +18,8 @@ missing --acquire--> in-flight --complete--> completed
 ```
 
 - `completed` returns its stored receipt with `replayed: true`.
+- `recorded` means completed as well, for stores that keep only ids. The client
+  reads the item again and builds the receipt.
 - a different intent fingerprint returns `conflict`.
 - an active claim returns `in-flight`.
 - an uncertain provider outcome returns `ambiguous` until application
@@ -33,6 +35,7 @@ interface IdempotencyStore {
   ): MaybePromise<
     | { status: "acquired"; leaseId: string }
     | { status: "completed"; result: CommitResult }
+    | { status: "recorded"; reference: CommitReference }
     | { status: "in-flight" }
     | { status: "ambiguous" }
     | { status: "conflict" }
@@ -108,3 +111,24 @@ The bundled `MemoryIdempotencyStore` implements the protocol for the clients it 
 passed to, in one process. A client without an explicit store gets its own.
 It is deterministic and useful for tests, CLIs, and examples, but it is not a
 distributed database.
+
+## The file store
+
+`FileIdempotencyStore` from `work-sdk/file-store` serves several processes on one
+machine. The command line and the MCP server use it.
+
+A claim is one file, and what became of it is a second one. No file is ever changed.
+Each is written completely under a temporary name, flushed, and then linked to its
+final name, which fails if that name exists. So exactly one process gets a claim,
+and exactly one settles it. A released or expired claim is not deleted. The next one
+gets a new round number, so a slow process can never remove a claim that is not its
+own.
+
+- A crash leaves a claim without a result. It becomes ambiguous when the process is
+  gone, or after 15 minutes if that cannot be checked. It never becomes free by itself
+  before it expires.
+- Records sit in one directory for every 30 days. A key is searched in the current and
+  the previous one, and only directories older than that are deleted, as a whole.
+- File systems without hard links use an exclusive create instead. There, a crash in the
+  middle of a write can leave half a file, which counts as ambiguous until it expires.
+- Network file systems are not supported.

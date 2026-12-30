@@ -17,6 +17,7 @@ export { MemoryIdempotencyStore } from "./store.js";
 export type {
   AddCommentInput,
   CommitOptions,
+  CommitReference,
   CommitResult,
   CommitResultFor,
   CreateCommitResult,

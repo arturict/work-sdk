@@ -27,7 +27,7 @@ export function failure(error: unknown, options: { hasKey?: boolean } = {}): Out
   const cause = error.cause instanceof WorkError ? error.cause : undefined;
   const advice = {
     conflict: "Nothing was written. Read the item again, then preview the change again.",
-    in_flight: "Another process claimed this idempotency key. If that process died, check the item, then use a new key.",
+    in_flight: "Another process is writing with this idempotency key right now. Wait for it, then run the command again.",
     ambiguous: `The write may have reached the provider. Look at the item before trying again.${options.hasKey ? " If nothing is there, add --retry-unknown to send it again." : ""}`,
   }[error.code as string] ?? (error.notApplied ? "Nothing was written." : undefined);
   const code = error.code === "conflict" || error.code === "in_flight" ? EXIT.conflict : error.code === "ambiguous" ? EXIT.ambiguous : EXIT.failed;

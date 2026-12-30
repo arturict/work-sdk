@@ -3,6 +3,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
 import { createWorkClient } from "../client.js";
 import { WorkConflictError, WorkValidationError } from "../errors.js";
+import { defaultStateDirectory, FileIdempotencyStore } from "../file-store.js";
 import { fingerprint, withoutUndefined } from "../internal.js";
 import type { CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, PreparedWorkChange, UpdateWorkItemInput, WorkItem } from "../types.js";
 import { commitOrReconcile } from "./commit.js";
@@ -14,6 +15,8 @@ import { VERSION } from "./version.js";
 
 const MAX_PLANS = 200;
 const MAX_READ = 1_000;
+/** Long enough for retries and parallel sessions, short enough that tomorrow's "Deployed" is a new comment. */
+const REMEMBER_MS = 24 * 60 * 60 * 1_000;
 const STATES = ["backlog", "unstarted", "started", "completed", "canceled"] as const;
 
 export interface McpOptions {
@@ -29,20 +32,25 @@ function sameSummary(left: string, right: string): boolean {
 
 /**
  * A comment or a new item has no revision that could reveal a repetition, so its content is its key:
- * preparing the same one again returns the first receipt. An update is already guarded by its revision.
+ * committing the same one again returns the first receipt, also in another session. An update is already guarded by its revision.
  */
 function idempotencyKey(change: PreparedWorkChange): string {
   return change.action === "update" ? change.id : fingerprint({ action: change.action, item: change.current?.id, input: change.input });
 }
 
 /**
- * Returns a factory for protocol instances. Plans and receipts live outside the instances,
- * so they last as long as the process.
+ * Returns a factory for protocol instances. Plans live outside the instances, so they last as long as the process.
+ * Receipts live in files, so that sessions share them.
  */
 export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, options: McpOptions): () => McpServer {
   const { adapter } = connection;
   const { capabilities } = adapter;
-  const client = createWorkClient({ adapter });
+  const client = createWorkClient({
+    adapter,
+    ...(connection.demo ? {} : {
+      idempotencyStore: new FileIdempotencyStore({ scope: `mcp:${connection.storeScope}`, directory: defaultStateDirectory(io.env), expiresAfterMs: REMEMBER_MS }),
+    }),
+  });
   const redact = redactor(io.env);
   const plans = new Map<string, PreparedWorkChange>();
   /**
@@ -238,7 +246,7 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
         summary,
         item: withoutRaw(result.item),
         ...(result.comment ? { comment: withoutRaw(result.comment) } : {}),
-        ...(recovered ? { note: "The answer of the provider was lost, but this comment is on the item. Nothing has to be sent again." } : result.replayed ? { note: "The same write was already applied in this session, so nothing was sent again." } : {}),
+        ...(recovered ? { note: "The answer of the provider was lost, but this comment is on the item. Nothing has to be sent again." } : result.replayed ? { note: "The same write was already applied within the last 24 hours, so nothing was sent again." } : {}),
       };
     }));
     return server;

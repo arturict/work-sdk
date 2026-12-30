@@ -12,6 +12,7 @@ import type {
   AddCommentInput,
   CommentCommitResult,
   CommitOptions,
+  CommitReference,
   CommitResult,
   CommitResultFor,
   CreateWorkItemInput,
@@ -207,6 +208,14 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
     }
   };
 
+  /** The key is bound to this content, so only the item has to be read. It may have changed since that write. */
+  const receiptFor = async (reference: CommitReference, change: PreparedWorkChange, readOptions: { signal?: AbortSignal }): Promise<CommitResult> => {
+    const item = await adapter.get(reference.itemId, readOptions);
+    const { action, committedAt, comment } = reference;
+    if (action !== "comment") return { action, item, replayed: true, committedAt };
+    return { action, item, replayed: true, committedAt, comment: { ...comment!, body: (change as PreparedCommentWorkChange).input.body } };
+  };
+
   const storeKeyFor = (key: string): string => {
     assertNonEmpty(key, "idempotencyKey");
     return `${adapter.provider}:${key}`;
@@ -329,18 +338,21 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       try {
         if (storeKey !== undefined) {
           const acquired = await store.acquire(storeKey, requestBinding);
-          if (acquired.status === "completed") {
-            if (acquired.result.action !== change.action) {
+          if (acquired.status === "completed" || acquired.status === "recorded") {
+            const receivedAction = acquired.status === "completed" ? acquired.result.action : acquired.reference.action;
+            if (receivedAction !== change.action) {
               throw new WorkValidationError("The idempotency store returned a receipt for a different action", {
                 provider: adapter.provider,
                 details: {
                   idempotencyKey: key,
                   expectedAction: change.action,
-                  receivedAction: acquired.result.action,
+                  receivedAction,
                 },
               });
             }
-            return replayResult<typeof plan>(acquired.result);
+            return replayResult<typeof plan>(acquired.status === "completed"
+              ? acquired.result
+              : await receiptFor(acquired.reference, change, commitOptions.signal ? { signal: commitOptions.signal } : {}));
           }
           if (acquired.status === "conflict") {
             throw new WorkConflictError("Idempotency key was already used for a different prepared change", {

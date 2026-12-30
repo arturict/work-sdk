@@ -63,12 +63,12 @@ Start the server with `--read-only`, or set `WORK_SDK_READ_ONLY=1`, to offer onl
 
 - Updating an item that changed since the agent last read it is refused before a plan exists. The agent has to read it again first.
 - A plan fails if the item changed after it was prepared. For GitHub, GitLab, Linear, and Jira this is a check directly before the write, so a very small window remains; Azure DevOps updates are atomic.
-- A comment that is already on the item is not prepared again, no matter who posted it or in which session. Two sessions that post the same text at the same moment can still both succeed.
-- The same new item is sent once per session. The answer says `already_done`.
-- After a lost response the server looks for the comment and returns it as committed if it is there. Otherwise the outcome is unknown: the server refuses to repeat that comment or new item and tells the agent to ask you.
+- A comment that is already on the item is not prepared again, no matter who posted it or in which session. Sessions on one machine cannot both post the same text at the same moment; sessions on two machines can.
+- The same comment or new item is sent once within 24 hours, also from another session on this machine. The answer says `already_done`.
+- After a lost response the server looks for the comment and returns it as committed if it is there. Otherwise the outcome is unknown: the server refuses to repeat that comment or new item for 24 hours and tells the agent to ask you.
 - When the provider refuses a write, the agent gets the reason and can correct it. Nothing is blocked.
 
-Plans and receipts live in the server process. A new session does not know what an earlier one wrote. A shell tool or another MCP server with its own token can still write around these checks.
+Plans live in the server process, so a new session has to prepare again. Receipts are [files on this machine](/docs/reference/cli#retry) without titles, texts, or credentials. If the server cannot write there, it refuses to write to the tracker; set `WORK_SDK_STATE_DIR` to another directory. A shell tool or another MCP server with its own token can still write around these checks.
 
 ## Teach the agent [#skill]
 

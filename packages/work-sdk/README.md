@@ -141,7 +141,7 @@ A refusal, for example for missing permissions or an unknown label, arrives as i
 
 - For GitHub, GitLab, Linear, and Jira a very small window remains between the check and the write. Only Azure DevOps updates are atomic.
 - Without an idempotency key, the library recognizes a repeated comment only with `checkDuplicates`. That check covers about the last 100 comments, and two processes that check at the same moment both see nothing.
-- The default key store belongs to one client in one process. Pass the same `idempotencyStore` to several clients. Several processes or serverless functions need [a shared store with an atomic claim](https://github.com/arturict/work-sdk/blob/main/docs/idempotency.md).
+- The default key store belongs to one client in one process. Pass the same `idempotencyStore` to several clients. For several processes on one machine, use `FileIdempotencyStore` from `work-sdk/file-store`. Several machines or serverless functions need [a shared store with an atomic claim](https://github.com/arturict/work-sdk/blob/main/docs/idempotency.md).
 - It covers issues and comments, not the complete API of a provider. If you only read data or need features of one provider, its own SDK is the better choice.
 
 ## More

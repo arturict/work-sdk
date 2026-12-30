@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Connection, connect, type Env } from "../src/cli/connection.js";
 import { workMcpServer } from "../src/cli/mcp.js";
 import type { WorkAdapter } from "../src/index.js";
@@ -7,11 +10,17 @@ import { type MemoryWorkAdapter, memoryWorkAdapter, type MemoryWorkAdapterOption
 
 type Json = Record<string, any>;
 const clients: Client[] = [];
-afterEach(async () => { await Promise.all(clients.splice(0).map((client) => client.close())); });
+let state: string;
+beforeEach(() => { state = mkdtempSync(join(tmpdir(), "work-sdk-mcp-")); });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await Promise.all(clients.splice(0).map((client) => client.close()));
+  rmSync(state, { recursive: true, force: true });
+});
 
 async function open(connection: Connection, options: { readOnly?: boolean; env?: Env } = {}) {
   const [near, far] = InMemoryTransport.createLinkedPair();
-  await workMcpServer({ env: options.env ?? {} }, connection, { readOnly: options.readOnly ?? false, timeoutMs: 1_000 })().connect(far);
+  await workMcpServer({ env: { WORK_SDK_STATE_DIR: state, ...options.env } }, connection, { readOnly: options.readOnly ?? false, timeoutMs: 1_000 })().connect(far);
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(near);
   clients.push(client);
@@ -217,6 +226,27 @@ describe("prepare and commit", () => {
     if (arrives) expect(again.status).toBe("duplicate");
     else expect((await commit(again)).data.error.code).toBe("ambiguous");
     expect(attempts).toBe(1);
+  });
+
+  it("shares receipts with other sessions for a day", async () => {
+    const { adapter, connection } = memory();
+    const [first, second] = [await open(connection), await open(connection)];
+    const create = async ({ call }: Awaited<ReturnType<typeof open>>) => {
+      const plan = (await call("prepare_create", { title: "Daily report" })).data;
+      return (await call("commit", { plan_id: plan.plan_id, summary: plan.summary })).data;
+    };
+    const created = await create(first);
+    expect(created.status).toBe("committed");
+    expect(await create(second)).toMatchObject({ status: "already_done", item: { id: created.item.id } });
+    // Both sessions prepared the comment before either posted it, so only the shared receipt can stop the second one.
+    const plans = [(await first.call("prepare_comment", { id: "1", body: "Done" })).data, (await second.call("prepare_comment", { id: "1", body: "Done" })).data];
+    const statuses = [];
+    for (const [index, session] of [first, second].entries()) statuses.push((await session.call("commit", { plan_id: plans[index]!.plan_id, summary: plans[index]!.summary })).data.status);
+    expect(statuses).toEqual(["committed", "already_done"]);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 25 * 60 * 60 * 1_000);
+    expect((await create(second)).status).toBe("committed");
+    expect(writes(adapter)).toHaveLength(3);
   });
 
   it("gives no plan for changes that do nothing", async () => {
