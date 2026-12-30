@@ -115,3 +115,61 @@ export function httpError(provider: WorkProvider, response: Response, details: u
       throw new WorkError(`${label} request failed with ${response.status}`, { ...common, code: "provider" });
   }
 }
+
+/** Answers that a provider gives instead of applying a request. A 408 or any 5xx can follow a write that arrived. */
+const REFUSED = new Set([400, 401, 403, 404, 405, 409, 410, 412, 413, 415, 422, 429]);
+/** Failures before a connection existed. A reset or a timeout can come after the request was delivered. */
+const NEVER_SENT = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
+
+function neverSent(error: unknown): boolean {
+  for (let cause = error, depth = 0; typeof cause === "object" && cause !== null && depth < 5; depth++) {
+    const { code, errors } = cause as { code?: unknown; errors?: unknown };
+    // One entry for each address of the host. A single one that got further could have delivered the request.
+    if (Array.isArray(errors) && errors.length) return errors.every(neverSent);
+    if (typeof code === "string" && NEVER_SENT.has(code)) return true;
+    cause = (cause as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+export function isRefusal(error: WorkError): boolean {
+  if (error.code === "network") return neverSent(error.cause);
+  // Azure DevOps refuses credentials with a sign-in page and the status 203.
+  return error.status !== undefined && (REFUSED.has(error.status) || error.code === "authentication");
+}
+
+export type SendWrite = <T>(request: () => Promise<T>) => Promise<T>;
+
+/**
+ * Runs one adapter operation and records on its error whether the provider can have applied any part of it.
+ * Every mutating request goes through `send`. Whatever is not certainly a refusal counts as possibly applied.
+ */
+export async function trackWrites<T>(run: (send: SendWrite) => Promise<T>, refused: (error: WorkError) => boolean = isRefusal): Promise<T> {
+  let mayHaveApplied = false;
+  try {
+    return await run(async (request) => {
+      const earlier = mayHaveApplied;
+      mayHaveApplied = true;
+      try {
+        return await request();
+      } catch (error) {
+        if (error instanceof WorkError && refused(error)) mayHaveApplied = earlier;
+        throw error;
+      }
+    });
+  } catch (error) {
+    if (error instanceof WorkError) (error as { notApplied: boolean }).notApplied = !mayHaveApplied;
+    throw error;
+  }
+}
+
+/** Names an item that exists although a later step of its creation failed, so that nobody creates it again. */
+export async function afterCreate<T>(provider: WorkProvider, label: string, identifier: string, step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (cause) {
+    throw new WorkError(`${label} created ${identifier}, but a later step failed: ${cause instanceof Error ? cause.message : String(cause)}`, {
+      code: "provider", provider, cause, details: { created: identifier },
+    });
+  }
+}

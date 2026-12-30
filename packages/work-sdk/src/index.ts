@@ -28,6 +28,8 @@ export type {
   ListCommentsInput,
   ListWorkItemsInput,
   PrepareCommentOptions,
+  ReconcileOptions,
+  ReconcileResult,
   PreparedWorkChange,
   PreparedCreateWorkChange,
   PreparedUpdateWorkChange,

@@ -41,12 +41,17 @@ function fakeGitHub() {
   };
   const writes: string[] = [];
   const comments: Array<Record<string, unknown>> = [];
-  const control = { loseNextWrite: false, issue, writes, comments };
+  const control = { loseNextWrite: false, dropNextWrite: false, refuseWrites: 0, issue, writes, comments };
   const fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = String(input);
     const method = init.method ?? "GET";
     if (method !== "GET") {
       writes.push(`${method} ${new URL(url).pathname}`);
+      if (control.refuseWrites) return Response.json({ message: "no" }, { status: control.refuseWrites });
+      if (control.dropNextWrite) {
+        control.dropNextWrite = false;
+        throw new TypeError("socket closed");
+      }
       if (method === "PATCH") Object.assign(issue, JSON.parse(String(init.body)), { updated_at: "2026-01-02T00:00:00Z" });
       const comment = { id: 77 + comments.length, body: JSON.parse(String(init.body)).body, created_at: "2026-01-02T00:00:00Z" };
       if (url.endsWith("/comments")) comments.push(comment);
@@ -156,7 +161,7 @@ describe("write confirmation", () => {
 
   it("reports an unknown outcome with its cause", async () => {
     const github = fakeGitHub();
-    github.control.loseNextWrite = true;
+    github.control.dropNextWrite = true;
     const result = await run(["comment", "12", "--body", "Hi", "--yes", "--json"], { env: GITHUB, fetch: github.fetch });
     expect(result.code).toBe(EXIT.ambiguous);
     expect(result.json()).toMatchObject({ error: { code: "ambiguous", cause: { code: "network" } } });
@@ -179,14 +184,51 @@ describe("--idempotency-key", () => {
     expect(elsewhere.json()).toMatchObject({ status: "committed" });
   });
 
-  it("blocks a retry after a lost response", async () => {
+  it("blocks a retry after a lost response until the caller decides", async () => {
     const github = fakeGitHub();
     const io = { env: { ...GITHUB, WORK_SDK_STATE_DIR: state }, fetch: github.fetch };
     const command = ["comment", "12", "--body", "Once", "--yes", "--idempotency-key", "k"];
-    github.control.loseNextWrite = true;
-    expect((await run(command, io)).code).toBe(EXIT.ambiguous);
+    github.control.dropNextWrite = true;
+    const lost = await run([...command, "--retry-unknown"], io);
+    // The flag is about an earlier run. It does not send twice in this one.
+    expect(lost.code).toBe(EXIT.ambiguous);
+    expect(lost.stderr).toContain("--retry-unknown");
     expect((await run(command, io)).code).toBe(EXIT.ambiguous);
     expect(github.writes).toHaveLength(1);
+    expect((await run([...command, "--retry-unknown"], io)).code).toBe(EXIT.done);
+    expect(github.writes).toHaveLength(2);
+    expect((await run(["comment", "12", "--body", "Once", "--yes", "--retry-unknown"], io)).code).toBe(EXIT.usage);
+  });
+
+  it("finds a comment whose response was lost, in the same run and in a later one", async () => {
+    const github = fakeGitHub();
+    const io = { env: { ...GITHUB, WORK_SDK_STATE_DIR: state }, fetch: github.fetch };
+    const command = ["comment", "12", "--body", "Once", "--yes", "--json", "--idempotency-key", "k"];
+    github.control.loseNextWrite = true;
+    const found = await run(command, io);
+    expect(found).toMatchObject({ code: EXIT.done });
+    expect(found.json()).toMatchObject({ status: "committed", recovered: true, comment: { id: "77" } });
+    expect((await run(command, io)).json()).toMatchObject({ status: "replayed", comment: { id: "77" } });
+    // The comment becomes visible only after the first run gave up.
+    const late = ["comment", "12", "--body", "Late", "--yes", "--json", "--idempotency-key", "late"];
+    github.control.dropNextWrite = true;
+    expect((await run(late, io)).code).toBe(EXIT.ambiguous);
+    github.comments.push({ id: 90, body: "Late", created_at: "2026-01-03T00:00:00Z" });
+    expect((await run([...late, "--accept-warnings"], io)).code).toBe(EXIT.ambiguous);
+    expect((await run(late, io)).json()).toMatchObject({ status: "replayed", recovered: true, comment: { id: "90" } });
+    expect(github.writes).toHaveLength(2);
+  });
+
+  it("frees the key after a refusal", async () => {
+    const github = fakeGitHub();
+    const io = { env: { ...GITHUB, WORK_SDK_STATE_DIR: state }, fetch: github.fetch };
+    const command = ["comment", "12", "--body", "Once", "--yes", "--json", "--idempotency-key", "k"];
+    github.control.refuseWrites = 403;
+    const refused = await run(command, io);
+    expect(refused).toMatchObject({ code: EXIT.failed });
+    expect(refused.json().error).toMatchObject({ code: "authorization", status: 403, advice: "Nothing was written." });
+    github.control.refuseWrites = 0;
+    expect((await run(command, io)).json().status).toBe("committed");
   });
 
   it("stores private files without provider payloads or credentials", async () => {

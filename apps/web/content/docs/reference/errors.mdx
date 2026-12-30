@@ -30,6 +30,7 @@ error.code          // stable WorkErrorCode
 error.provider      // github | linear | jira | azure-devops | gitlab | custom
 error.status        // provider HTTP status when available
 error.retryAfterMs  // normalized delay for rate limits; undefined without a provider hint
+error.notApplied    // true when a failed write certainly changed nothing
 error.details       // parsed provider or validation context
 error.cause         // standard Error cause chain
 ```
@@ -77,7 +78,7 @@ try {
 
 - **Rate limit:** retry after `retryAfterMs`, add jitter, preserve the idempotency key.
 - **In flight:** wait for the claim owner and reuse the same key.
-- **Ambiguous:** do not retry; reconcile the provider and durable record.
+- **Ambiguous:** do not retry; [reconcile](/docs/reference/client#reconcile) the provider and durable record.
 - **Conflict:** never retry the same plan; prepare and approve again.
 - **Validation/unsupported:** do not retry unchanged input.
 - **Authentication:** refresh credentials before another attempt.
@@ -85,6 +86,16 @@ try {
 <Callout type="info">
 A timeout cannot prove whether the remote provider committed a write. Work SDK records that uncertainty explicitly and blocks another mutation until application reconciliation resolves it.
 </Callout>
+
+## Custom adapters [#not-applied]
+
+The client keeps a failed write ambiguous unless the error of the adapter has `notApplied: true`. Set it only when the provider certainly changed nothing:
+
+```ts
+throw new WorkAuthorizationError("Read-only token", { status: 403, notApplied: true });
+```
+
+The same applies to a custom `fetch` that repeats failed writes by itself: the bundled adapters see only its last answer. Do not retry `POST`, `PUT`, or `PATCH` there.
 
 ## Logging and redaction [#redaction]
 

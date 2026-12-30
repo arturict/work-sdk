@@ -4,7 +4,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { throwIfAborted } from "./http.js";
+import { throwIfAborted, trackWrites } from "./http.js";
 import { pageLimit } from "./internal.js";
 import type {
   AddCommentInput,
@@ -203,89 +203,95 @@ export function memoryWorkAdapter(options: MemoryWorkAdapterOptions = {}): Memor
       return cloneItem(find(id));
     },
 
-    async create(input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      calls.push({ operation: "create", input: structuredClone(input), signal: callOptions?.signal });
-      if (!capabilities.create) unsupported(provider, "creating items");
-      if (!input.title.trim()) throw new WorkValidationError("title must not be empty");
-      const sequence = nextItem++;
-      const timestamp = now().toISOString();
-      const item = workItemFixture({
-        id: `item-${sequence}`,
-        identifier: `${options.identifierPrefix ?? "MEM"}-${sequence}`,
-        provider,
-        title: input.title,
-        ...(input.description !== undefined ? { description: input.description } : {}),
-        kind: input.kind ?? "issue",
-        state: input.state === undefined
-          ? "unstarted"
-          : canonicalState(input.state),
-        stateName: input.state ?? "Todo",
-        priority: input.priority ?? "none",
-        ...(input.project ? { project: { id: input.project, key: input.project, name: input.project, provider } } : {}),
-        assignees: (input.assigneeIds ?? []).map((id) => ({ id, displayName: id, provider })),
-        labels: (input.labels ?? []).map((name) => ({ name })),
-        ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
-        createdAt: timestamp,
-        updatedAt: timestamp,
-        revision: "1",
+    create(input, callOptions) {
+      return trackWrites(async () => {
+        throwIfAborted(callOptions?.signal);
+        calls.push({ operation: "create", input: structuredClone(input), signal: callOptions?.signal });
+        if (!capabilities.create) unsupported(provider, "creating items");
+        if (!input.title.trim()) throw new WorkValidationError("title must not be empty");
+        const sequence = nextItem++;
+        const timestamp = now().toISOString();
+        const item = workItemFixture({
+          id: `item-${sequence}`,
+          identifier: `${options.identifierPrefix ?? "MEM"}-${sequence}`,
+          provider,
+          title: input.title,
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          kind: input.kind ?? "issue",
+          state: input.state === undefined
+            ? "unstarted"
+            : canonicalState(input.state),
+          stateName: input.state ?? "Todo",
+          priority: input.priority ?? "none",
+          ...(input.project ? { project: { id: input.project, key: input.project, name: input.project, provider } } : {}),
+          assignees: (input.assigneeIds ?? []).map((id) => ({ id, displayName: id, provider })),
+          labels: (input.labels ?? []).map((name) => ({ name })),
+          ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          revision: "1",
+        });
+        if (input.description === undefined) delete item.description;
+        itemStore.set(item.id, cloneItem(item));
+        return cloneItem(item);
       });
-      if (input.description === undefined) delete item.description;
-      itemStore.set(item.id, cloneItem(item));
-      return cloneItem(item);
     },
 
-    async update(id, input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      calls.push({
-        operation: "update",
-        id,
-        input: structuredClone(input),
-        expectedRevision: callOptions?.expectedRevision,
-        signal: callOptions?.signal,
+    update(id, input, callOptions) {
+      return trackWrites(async () => {
+        throwIfAborted(callOptions?.signal);
+        calls.push({
+          operation: "update",
+          id,
+          input: structuredClone(input),
+          expectedRevision: callOptions?.expectedRevision,
+          signal: callOptions?.signal,
+        });
+        if (!capabilities.update) unsupported(provider, "updating items");
+        const current = find(id);
+        if (callOptions?.expectedRevision && callOptions.expectedRevision !== current.revision) {
+          throw new WorkConflictError(
+            `Expected revision ${callOptions.expectedRevision}, received ${current.revision}`,
+            { provider, details: { expected: callOptions.expectedRevision, actual: current.revision } },
+          );
+        }
+        const next = cloneItem(current);
+        if (input.title !== undefined) next.title = input.title;
+        if (input.description === null) delete next.description;
+        else if (input.description !== undefined) next.description = input.description;
+        if (input.state !== undefined) {
+          next.state = canonicalState(input.state);
+          next.stateName = input.state;
+        }
+        if (input.priority !== undefined) next.priority = input.priority;
+        if (input.assigneeIds !== undefined) next.assignees = input.assigneeIds.map((userId) => ({ id: userId, displayName: userId, provider }));
+        if (input.labels !== undefined) next.labels = input.labels.map((name) => ({ name }));
+        if (input.parentId === null) delete next.parentId;
+        else if (input.parentId !== undefined) next.parentId = input.parentId;
+        next.updatedAt = now().toISOString();
+        next.revision = revisionAfter(current.revision);
+        itemStore.set(next.id, cloneItem(next));
+        return cloneItem(next);
       });
-      if (!capabilities.update) unsupported(provider, "updating items");
-      const current = find(id);
-      if (callOptions?.expectedRevision && callOptions.expectedRevision !== current.revision) {
-        throw new WorkConflictError(
-          `Expected revision ${callOptions.expectedRevision}, received ${current.revision}`,
-          { provider, details: { expected: callOptions.expectedRevision, actual: current.revision } },
-        );
-      }
-      const next = cloneItem(current);
-      if (input.title !== undefined) next.title = input.title;
-      if (input.description === null) delete next.description;
-      else if (input.description !== undefined) next.description = input.description;
-      if (input.state !== undefined) {
-        next.state = canonicalState(input.state);
-        next.stateName = input.state;
-      }
-      if (input.priority !== undefined) next.priority = input.priority;
-      if (input.assigneeIds !== undefined) next.assignees = input.assigneeIds.map((userId) => ({ id: userId, displayName: userId, provider }));
-      if (input.labels !== undefined) next.labels = input.labels.map((name) => ({ name }));
-      if (input.parentId === null) delete next.parentId;
-      else if (input.parentId !== undefined) next.parentId = input.parentId;
-      next.updatedAt = now().toISOString();
-      next.revision = revisionAfter(current.revision);
-      itemStore.set(next.id, cloneItem(next));
-      return cloneItem(next);
     },
 
-    async addComment(id, input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      calls.push({ operation: "addComment", id, input: structuredClone(input), signal: callOptions?.signal });
-      if (!capabilities.comments) unsupported(provider, "comments");
-      const itemId = find(id).id;
-      if (!input.body.trim()) throw new WorkValidationError("body must not be empty");
-      const comment = workCommentFixture({
-        id: `comment-${nextComment++}`,
-        body: input.body,
-        createdAt: now().toISOString(),
+    addComment(id, input, callOptions) {
+      return trackWrites(async () => {
+        throwIfAborted(callOptions?.signal);
+        calls.push({ operation: "addComment", id, input: structuredClone(input), signal: callOptions?.signal });
+        if (!capabilities.comments) unsupported(provider, "comments");
+        const itemId = find(id).id;
+        if (!input.body.trim()) throw new WorkValidationError("body must not be empty");
+        const comment = workCommentFixture({
+          id: `comment-${nextComment++}`,
+          body: input.body,
+          createdAt: now().toISOString(),
+        });
+        const comments = commentStore.get(itemId) ?? [];
+        comments.push(structuredClone(comment));
+        commentStore.set(itemId, comments);
+        return structuredClone(comment);
       });
-      const comments = commentStore.get(itemId) ?? [];
-      comments.push(structuredClone(comment));
-      commentStore.set(itemId, comments);
-      return structuredClone(comment);
     },
 
     async listComments(id, input = {}, callOptions): Promise<WorkPage<WorkComment>> {

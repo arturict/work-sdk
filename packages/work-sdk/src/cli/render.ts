@@ -96,11 +96,12 @@ export function renderComments(comments: readonly WorkComment[]): string {
   ].join("\n")).join("\n\n");
 }
 
-export function renderReceipt(result: CommitResult): string {
+export function renderReceipt(result: CommitResult, recovered = false): string {
   const verb = { create: "Created", update: "Updated", comment: "Commented on" }[result.action];
   const url = result.comment?.url ?? result.item.url;
   return [
     `${verb} ${safeText(result.item.identifier)}${result.replayed ? " (already done earlier with this idempotency key, nothing was sent again)" : ""}`,
+    ...(recovered ? ["The answer of the provider was lost, but this comment is on the item."] : []),
     ...(url ? [safeText(url)] : []),
   ].join("\n");
 }

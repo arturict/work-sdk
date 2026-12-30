@@ -41,6 +41,8 @@ Writes    -y, --yes                Apply without a prompt
           --accept-warnings        Apply despite the warnings, for example although
                                    the same comment already exists
           --idempotency-key <key>  Never apply the same key twice on this machine
+          --retry-unknown          Send again although an earlier run with this key may
+                                   have arrived. Look at the item first
 
 Global    --provider <name>  github, gitlab, linear, jira, azure-devops
           --demo             Use sample data in memory

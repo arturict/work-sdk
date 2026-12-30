@@ -65,7 +65,8 @@ Start the server with `--read-only`, or set `WORK_SDK_READ_ONLY=1`, to offer onl
 - A plan fails if the item changed after it was prepared. For GitHub, GitLab, Linear, and Jira this is a check directly before the write, so a very small window remains; Azure DevOps updates are atomic.
 - A comment that is already on the item is not prepared again, no matter who posted it or in which session. Two sessions that post the same text at the same moment can still both succeed.
 - The same new item is sent once per session. The answer says `already_done`.
-- After a lost response the outcome is unknown. The server refuses to repeat that comment or new item and tells the agent to ask you. If the comment did arrive, preparing it again finds it.
+- After a lost response the server looks for the comment and returns it as committed if it is there. Otherwise the outcome is unknown: the server refuses to repeat that comment or new item and tells the agent to ask you.
+- When the provider refuses a write, the agent gets the reason and can correct it. Nothing is blocked.
 
 Plans and receipts live in the server process. A new session does not know what an earlier one wrote. A shell tool or another MCP server with its own token can still write around these checks.
 

@@ -6,7 +6,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
+import { afterCreate, httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
 import { fingerprint, pageLimit, sameNames } from "./internal.js";
 import { githubItemState, githubKind } from "./mapping.js";
 import type {
@@ -297,54 +297,62 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
       return { items, ...(hasNext ? { nextCursor: `github:page:${page + 1}` } : {}) };
     },
     get(id, callOptions) { return get(id, callOptions?.signal); },
-    async create(input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "github" });
-      rejectUnsupported(input);
-      validateProject(input.project, options.owner, options.repo);
-      const payload: Record<string, unknown> = { title: input.title };
-      if (input.description !== undefined) payload.body = input.description;
-      if (input.assigneeIds !== undefined) payload.assignees = input.assigneeIds;
-      if (input.labels !== undefined) payload.labels = input.labels;
-      const type = issueType(input);
-      if (type !== undefined) payload.type = type;
-      const requested = input.state === undefined ? undefined : githubState(input.state);
-      const { body } = await request<GitHubIssue>(`${repoPath}/issues`, { method: "POST", body: JSON.stringify(payload), ...(callOptions?.signal ? { signal: callOptions.signal } : {}) });
-      requireFields("github", "GitHub", body, ["number"]);
-      if (requested?.state === "closed") {
-        await request(`${repoPath}/issues/${body.number}`, {
-          method: "PATCH", body: JSON.stringify(requested), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+    create(input, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "github" });
+        rejectUnsupported(input);
+        validateProject(input.project, options.owner, options.repo);
+        const payload: Record<string, unknown> = { title: input.title };
+        if (input.description !== undefined) payload.body = input.description;
+        if (input.assigneeIds !== undefined) payload.assignees = input.assigneeIds;
+        if (input.labels !== undefined) payload.labels = input.labels;
+        const type = issueType(input);
+        if (type !== undefined) payload.type = type;
+        const requested = input.state === undefined ? undefined : githubState(input.state);
+        const { body } = await send(() => request<GitHubIssue>(`${repoPath}/issues`, { method: "POST", body: JSON.stringify(payload), ...(callOptions?.signal ? { signal: callOptions.signal } : {}) }));
+        requireFields("github", "GitHub", body, ["number"]);
+        const created = await afterCreate("github", "GitHub", `issue #${body.number}`, async () => {
+          if (requested?.state === "closed") {
+            await send(() => request(`${repoPath}/issues/${body.number}`, {
+              method: "PATCH", body: JSON.stringify(requested), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+            }));
+          }
+          return get(String(body.number), callOptions?.signal);
         });
-      }
-      const created = await get(String(body.number), callOptions?.signal);
-      verifyApplied(created, input);
-      return created;
-    },
-    async update(id, input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      rejectUnsupported(input);
-      const current = await get(id, callOptions?.signal);
-      if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
-        throw new WorkConflictError("GitHub issue changed after it was prepared", { provider: "github", details: { expected: callOptions.expectedRevision, actual: current.revision } });
-      }
-      const payload: Record<string, unknown> = {};
-      if (input.title !== undefined) payload.title = input.title;
-      if (input.description !== undefined) payload.body = input.description;
-      if (input.assigneeIds !== undefined) payload.assignees = input.assigneeIds;
-      if (input.labels !== undefined) payload.labels = input.labels;
-      if (input.state !== undefined) Object.assign(payload, githubState(input.state));
-      if (Object.keys(payload).length) await request(`${repoPath}/issues/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload), ...(callOptions?.signal ? { signal: callOptions.signal } : {}) });
-      const updated = await get(id, callOptions?.signal);
-      verifyApplied(updated, input);
-      return updated;
-    },
-    async addComment(id: string, input: AddCommentInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "github" });
-      const { body } = await request<GitHubComment>(`${repoPath}/issues/${encodeURIComponent(id)}/comments`, {
-        method: "POST", body: JSON.stringify({ body: input.body }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        verifyApplied(created, input);
+        return created;
       });
-      return mapComment(body);
+    },
+    update(id, input, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        rejectUnsupported(input);
+        const current = await get(id, callOptions?.signal);
+        if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
+          throw new WorkConflictError("GitHub issue changed after it was prepared", { provider: "github", details: { expected: callOptions.expectedRevision, actual: current.revision } });
+        }
+        const payload: Record<string, unknown> = {};
+        if (input.title !== undefined) payload.title = input.title;
+        if (input.description !== undefined) payload.body = input.description;
+        if (input.assigneeIds !== undefined) payload.assignees = input.assigneeIds;
+        if (input.labels !== undefined) payload.labels = input.labels;
+        if (input.state !== undefined) Object.assign(payload, githubState(input.state));
+        if (Object.keys(payload).length) await send(() => request(`${repoPath}/issues/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload), ...(callOptions?.signal ? { signal: callOptions.signal } : {}) }));
+        const updated = await get(id, callOptions?.signal);
+        verifyApplied(updated, input);
+        return updated;
+      });
+    },
+    addComment(id: string, input: AddCommentInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "github" });
+        const { body } = await send(() => request<GitHubComment>(`${repoPath}/issues/${encodeURIComponent(id)}/comments`, {
+          method: "POST", body: JSON.stringify({ body: input.body }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }));
+        return mapComment(body);
+      });
     },
     /** GitHub sorts comments by age only, so the newest are on the last page and the cursor counts down. */
     async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {

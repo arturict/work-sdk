@@ -262,7 +262,33 @@ export interface IdempotencyStore {
     leaseId: string,
     outcome: "retryable" | "ambiguous",
   ): Promise<void> | void;
+  /**
+   * Settles an attempt whose outcome was unknown: with a result it becomes completed, without one the key is
+   * free again. Must change nothing and return false unless the key is ambiguous and belongs to this intent.
+   * Optional; without it the application has to settle its own records.
+   */
+  resolve?(
+    key: string,
+    intentFingerprint: string,
+    result?: CommitResult,
+  ): Promise<boolean> | boolean;
 }
+
+export interface ReconcileOptions {
+  /** The key of the unknown attempt. If the comment is found, the key is settled and returns this receipt from then on. */
+  idempotencyKey?: string;
+  /**
+   * Also accepts a comment that was already there when this plan was prepared. Set it when the plan is newer than
+   * the unknown attempt, for example after a restart. It cannot tell that attempt from an older identical comment.
+   */
+  includeExisting?: boolean;
+  signal?: AbortSignal;
+}
+
+export type ReconcileResult =
+  | { status: "applied"; result: CommentCommitResult }
+  /** The comment is not visible. This is no proof that it will not appear, because a request can still be on its way. */
+  | { status: "not_found" };
 
 export interface WorkClientOptions {
   adapter: WorkAdapter;

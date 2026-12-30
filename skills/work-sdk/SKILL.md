@@ -59,6 +59,7 @@ npx -y work-sdk update 123 --state completed --yes --expect-plan "$PLAN" --json
 
 - `--label` and `--assignee` on `update` replace the whole set. Read the item first and pass every value that should stay.
 - When a retry is possible, such as in a script or CI job, add `--idempotency-key` with a key taken from the event, for example `deploy-481-comment`. Never use a random value.
+- Never add `--retry-unknown` on your own. It sends again although an earlier run may have arrived, so the user has to look first.
 - Do not add `--accept-warnings` on your own. The warning `possible_duplicate` means that the same comment is already there: report its link instead of posting again. Any other warning means that the provider ignores a field: remove the field or ask the user.
 
 | Exit code | Meaning | What to do |
@@ -68,7 +69,7 @@ npx -y work-sdk update 123 --state completed --yes --expect-plan "$PLAN" --json
 | 2 | Wrong usage or configuration | Fix the command, or run `doctor` |
 | 3 | Not confirmed, nothing written | Check the diff, then use `--yes` |
 | 4 | Conflict, nothing written | Follow `error.advice`; usually read the item again, then preview again and check the new diff |
-| 5 | Outcome unknown | Do not retry. Look at the item or ask the user to |
+| 5 | Outcome unknown | Do not retry. A comment was already looked for and not found, so ask the user to look at the item |
 
 ## MCP server
 
@@ -102,7 +103,7 @@ const receipt = await work.commit(change, { idempotencyKey: "deploy:481:close:12
 - Comments: `work.listComments("123")` returns them newest first. `prepareComment(id, input, { checkDuplicates: true })` warns when a recent one has the same text.
 - Tests: `memoryWorkAdapter` from `work-sdk/testing` needs no network and no credentials.
 - Several processes: pass an `idempotencyStore` backed by a database. The default store only covers one process.
-- `WorkConflictError`: prepare again. `WorkAmbiguousCommitError`: check the provider before anything else.
+- `WorkConflictError`: prepare again. `WorkAmbiguousCommitError`: check the provider before anything else, for a comment with `work.reconcileComment(change, { idempotencyKey })`. Any other error of `commit` means that nothing was written.
 
 Full documentation: https://work-sdk.vercel.app/docs
 

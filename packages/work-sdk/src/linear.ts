@@ -8,7 +8,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { providerFetch, requireFields, requireList, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
+import { afterCreate, isRefusal, providerFetch, requireFields, requireList, retryAfterMs, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
 import { fingerprint, pageLimit } from "./internal.js";
 import { linearPriority, linearState } from "./mapping.js";
 import type {
@@ -148,6 +148,21 @@ function linearError(status: number, errors: unknown[], response: Response): nev
   throw new WorkError(message, { ...common, code: "provider" });
 }
 
+const REFUSAL_CODES = new Set([
+  "AUTHENTICATION_ERROR", "UNAUTHENTICATED", "FORBIDDEN", "RATELIMITED", "NOT_FOUND",
+  "BAD_USER_INPUT", "INVALID_INPUT", "INPUT_ERROR", "GRAPHQL_VALIDATION_FAILED", "GRAPHQL_PARSE_FAILED",
+]);
+
+/**
+ * GraphQL answers most failures with the same status, so the errors themselves decide. One below the mutation
+ * field, such as an unreadable `comment.user`, appears after the write was applied.
+ */
+function isLinearRefusal(error: WorkError): boolean {
+  if (!Array.isArray(error.details) || !error.details.length) return isRefusal(error);
+  return error.details.every((entry: { path?: unknown } | null) =>
+    REFUSAL_CODES.has(errorCode(entry)?.toUpperCase() ?? "") && (!Array.isArray(entry?.path) || entry.path.length <= 1));
+}
+
 function stateTypes(input: WorkItemState | WorkItemState[]): string[] {
   return (Array.isArray(input) ? input : [input]).flatMap((value) => value === "backlog" ? ["triage", "backlog"]
     : value === "canceled" ? ["canceled", "duplicate"]
@@ -261,64 +276,71 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
       };
     },
     get(id, callOptions) { return get(id, callOptions?.signal); },
-    async create(input: CreateWorkItemInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "linear" });
-      if (!options.teamId) throw new WorkValidationError("teamId is required to create Linear issues", { provider: "linear" });
-      if (input.kind !== undefined && !["issue", "task", "other"].includes(input.kind)) {
-        throw new WorkUnsupportedError("Linear does not expose a portable issue-type field", { provider: "linear", details: { field: "kind", value: input.kind } });
-      }
-      validateSingleAssignee(input.assigneeIds);
-      const createInput: Record<string, unknown> = { teamId: options.teamId, title: input.title };
-      if (input.description !== undefined) createInput.description = input.description;
-      if (input.project !== undefined) createInput.projectId = input.project;
-      if (input.assigneeIds !== undefined) createInput.assigneeId = input.assigneeIds[0] ?? null;
-      if (input.labels !== undefined) createInput.labelIds = await resolveLabels(input.labels, options.teamId, callOptions?.signal);
-      if (input.state !== undefined) createInput.stateId = await resolveState(input.state, options.teamId, callOptions?.signal);
-      if (input.priority !== undefined) createInput.priority = priorityValue(input.priority);
-      if (input.parentId !== undefined) createInput.parentId = input.parentId;
-      const data = await graphql<{ issueCreate: { success: boolean; issue?: LinearIssue | null } }>(
-        `mutation WorkSdkIssueCreate($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { ${ISSUE_FIELDS} } } }`,
-        { input: createInput }, callOptions?.signal,
-      );
-      if (!data.issueCreate.success || !data.issueCreate.issue) throw new WorkError("Linear did not create the issue", { code: "provider", provider: "linear", details: data.issueCreate });
-      return get(data.issueCreate.issue.id, callOptions?.signal);
+    create(input: CreateWorkItemInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "linear" });
+        if (!options.teamId) throw new WorkValidationError("teamId is required to create Linear issues", { provider: "linear" });
+        if (input.kind !== undefined && !["issue", "task", "other"].includes(input.kind)) {
+          throw new WorkUnsupportedError("Linear does not expose a portable issue-type field", { provider: "linear", details: { field: "kind", value: input.kind } });
+        }
+        validateSingleAssignee(input.assigneeIds);
+        const createInput: Record<string, unknown> = { teamId: options.teamId, title: input.title };
+        if (input.description !== undefined) createInput.description = input.description;
+        if (input.project !== undefined) createInput.projectId = input.project;
+        if (input.assigneeIds !== undefined) createInput.assigneeId = input.assigneeIds[0] ?? null;
+        if (input.labels !== undefined) createInput.labelIds = await resolveLabels(input.labels, options.teamId, callOptions?.signal);
+        if (input.state !== undefined) createInput.stateId = await resolveState(input.state, options.teamId, callOptions?.signal);
+        if (input.priority !== undefined) createInput.priority = priorityValue(input.priority);
+        if (input.parentId !== undefined) createInput.parentId = input.parentId;
+        const data = await send(() => graphql<{ issueCreate: { success: boolean; issue?: LinearIssue | null } }>(
+          `mutation WorkSdkIssueCreate($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { ${ISSUE_FIELDS} } } }`,
+          { input: createInput }, callOptions?.signal,
+        ));
+        if (!data.issueCreate.success || !data.issueCreate.issue) throw new WorkError("Linear did not create the issue", { code: "provider", provider: "linear", details: data.issueCreate });
+        const { id, identifier } = data.issueCreate.issue;
+        return afterCreate("linear", "Linear", identifier, () => get(id, callOptions?.signal));
+      }, isLinearRefusal);
     },
-    async update(id: string, input: UpdateWorkItemInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      validateSingleAssignee(input.assigneeIds);
-      const current = await get(id, callOptions?.signal);
-      if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
-        throw new WorkConflictError("Linear issue changed after it was prepared", { provider: "linear", details: { expected: callOptions.expectedRevision, actual: current.revision } });
-      }
-      // States and labels belong to the team of the issue, which can differ from the configured one.
-      const teamId = (current.raw as LinearIssue).team?.id ?? options.teamId;
-      const updateInput: Record<string, unknown> = {};
-      if (input.title !== undefined) updateInput.title = input.title;
-      if (input.description !== undefined) updateInput.description = input.description;
-      if (input.assigneeIds !== undefined) updateInput.assigneeId = input.assigneeIds[0] ?? null;
-      if (input.labels !== undefined) updateInput.labelIds = await resolveLabels(input.labels, teamId, callOptions?.signal);
-      if (input.state !== undefined) updateInput.stateId = await resolveState(input.state, teamId, callOptions?.signal);
-      if (input.priority !== undefined) updateInput.priority = priorityValue(input.priority);
-      if (input.parentId !== undefined) updateInput.parentId = input.parentId;
-      if (Object.keys(updateInput).length) {
-        const data = await graphql<{ issueUpdate: { success: boolean } }>(
-          `mutation WorkSdkIssueUpdate($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`,
-          { id, input: updateInput }, callOptions?.signal,
-        );
-        if (!data.issueUpdate.success) throw new WorkError("Linear did not update the issue", { code: "provider", provider: "linear" });
-      }
-      return get(id, callOptions?.signal);
+    update(id: string, input: UpdateWorkItemInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        validateSingleAssignee(input.assigneeIds);
+        const current = await get(id, callOptions?.signal);
+        if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
+          throw new WorkConflictError("Linear issue changed after it was prepared", { provider: "linear", details: { expected: callOptions.expectedRevision, actual: current.revision } });
+        }
+        // States and labels belong to the team of the issue, which can differ from the configured one.
+        const teamId = (current.raw as LinearIssue).team?.id ?? options.teamId;
+        const updateInput: Record<string, unknown> = {};
+        if (input.title !== undefined) updateInput.title = input.title;
+        if (input.description !== undefined) updateInput.description = input.description;
+        if (input.assigneeIds !== undefined) updateInput.assigneeId = input.assigneeIds[0] ?? null;
+        if (input.labels !== undefined) updateInput.labelIds = await resolveLabels(input.labels, teamId, callOptions?.signal);
+        if (input.state !== undefined) updateInput.stateId = await resolveState(input.state, teamId, callOptions?.signal);
+        if (input.priority !== undefined) updateInput.priority = priorityValue(input.priority);
+        if (input.parentId !== undefined) updateInput.parentId = input.parentId;
+        if (Object.keys(updateInput).length) {
+          const data = await send(() => graphql<{ issueUpdate: { success: boolean } }>(
+            `mutation WorkSdkIssueUpdate($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }`,
+            { id, input: updateInput }, callOptions?.signal,
+          ));
+          if (!data.issueUpdate.success) throw new WorkError("Linear did not update the issue", { code: "provider", provider: "linear" });
+        }
+        return get(id, callOptions?.signal);
+      }, isLinearRefusal);
     },
-    async addComment(id: string, input: AddCommentInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "linear" });
-      const data = await graphql<{ commentCreate: { success: boolean; comment?: LinearComment | null } }>(
-        `mutation WorkSdkCommentCreate($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { ${COMMENT_FIELDS} } } }`,
-        { input: { issueId: id, body: input.body } }, callOptions?.signal,
-      );
-      if (!data.commentCreate.success || !data.commentCreate.comment) throw new WorkError("Linear did not create the comment", { code: "provider", provider: "linear" });
-      return mapComment(data.commentCreate.comment);
+    addComment(id: string, input: AddCommentInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "linear" });
+        const data = await send(() => graphql<{ commentCreate: { success: boolean; comment?: LinearComment | null } }>(
+          `mutation WorkSdkCommentCreate($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { ${COMMENT_FIELDS} } } }`,
+          { input: { issueId: id, body: input.body } }, callOptions?.signal,
+        ));
+        if (!data.commentCreate.success || !data.commentCreate.comment) throw new WorkError("Linear did not create the comment", { code: "provider", provider: "linear" });
+        return mapComment(data.commentCreate.comment);
+      }, isLinearRefusal);
     },
     async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
       throwIfAborted(callOptions?.signal);

@@ -8,7 +8,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
+import { httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
 import { pageLimit, requiredOption, sameNames } from "./internal.js";
 import { AZURE_KINDS, AZURE_PRIORITIES, AZURE_STATES, azureTags } from "./mapping.js";
 import type {
@@ -400,64 +400,70 @@ export function azureDevOpsWorkAdapter(options: AzureDevOpsWorkAdapterOptions): 
 
     get(id, callOptions) { return get(id, callOptions?.signal); },
 
-    async create(input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "azure-devops" });
-      if (input.project && input.project.toLowerCase() !== project.toLowerCase()) throw new WorkValidationError(`Azure DevOps adapter is configured for ${project}, not ${input.project}`, { provider: "azure-devops", details: { field: "project", configured: project, received: input.project } });
-      const type = input.kind === undefined || input.kind === "other"
-        ? options.defaultWorkItemType ?? "Task"
-        : options.workItemTypeByKind?.[input.kind] ?? TYPE_FOR_KIND[input.kind] ?? options.defaultWorkItemType;
-      if (!type) throw new WorkUnsupportedError(`Azure DevOps cannot map work item kind '${input.kind}'`, { provider: "azure-devops", details: { field: "kind", value: input.kind } });
-      const raw = await request<AzureWorkItem>(`/_apis/wit/workitems/$${encodeURIComponent(type)}?$expand=relations&api-version=7.1`, {
-        method: "POST",
-        headers: { "content-type": "application/json-patch+json" },
-        body: JSON.stringify(patchFor(input, undefined, true)),
-        ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+    create(input, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "azure-devops" });
+        if (input.project && input.project.toLowerCase() !== project.toLowerCase()) throw new WorkValidationError(`Azure DevOps adapter is configured for ${project}, not ${input.project}`, { provider: "azure-devops", details: { field: "project", configured: project, received: input.project } });
+        const type = input.kind === undefined || input.kind === "other"
+          ? options.defaultWorkItemType ?? "Task"
+          : options.workItemTypeByKind?.[input.kind] ?? TYPE_FOR_KIND[input.kind] ?? options.defaultWorkItemType;
+        if (!type) throw new WorkUnsupportedError(`Azure DevOps cannot map work item kind '${input.kind}'`, { provider: "azure-devops", details: { field: "kind", value: input.kind } });
+        const raw = await send(() => request<AzureWorkItem>(`/_apis/wit/workitems/$${encodeURIComponent(type)}?$expand=relations&api-version=7.1`, {
+          method: "POST",
+          headers: { "content-type": "application/json-patch+json" },
+          body: JSON.stringify(patchFor(input, undefined, true)),
+          ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }));
+        const item = mapWorkItem(raw, organization, project, states, kinds);
+        verifyApplied(item, input);
+        return item;
       });
-      const item = mapWorkItem(raw, organization, project, states, kinds);
-      verifyApplied(item, input);
-      return item;
     },
 
-    async update(id, input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      const expectedRevision = callOptions?.expectedRevision === undefined ? undefined : Number(callOptions.expectedRevision);
-      if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) throw new WorkValidationError("expectedRevision must be an Azure DevOps revision number", { provider: "azure-devops", details: { expectedRevision: callOptions?.expectedRevision } });
-      if (input.assigneeIds && input.assigneeIds.length > 1) throw new WorkValidationError("Azure DevOps supports one assignee per work item", { provider: "azure-devops", details: { field: "assigneeIds" } });
-      const current = await getRaw(id, callOptions?.signal);
-      const currentItem = mapWorkItem(current, organization, project, states, kinds);
-      const patch: JsonPatchOperation[] = [{ op: "test", path: "/fields/System.TeamProject", value: field(current, "System.TeamProject") }];
-      if (expectedRevision !== undefined) patch.push({ op: "test", path: "/rev", value: expectedRevision });
-      const changes = patchFor(input, current);
-      patch.push(...changes);
-      if (patch.every((operation) => operation.op === "test")) {
-        const canBeNoOp = input.parentId !== undefined || input.description === null || input.priority === "none" || input.assigneeIds?.length === 0;
-        if (!canBeNoOp) throw new WorkValidationError("Update must contain at least one changed field", { provider: "azure-devops" });
-        if (callOptions?.expectedRevision !== undefined && String(current.rev) !== callOptions.expectedRevision) {
-          throw new WorkConflictError("Azure DevOps work item changed before the no-op update", { provider: "azure-devops", details: { expected: callOptions.expectedRevision, actual: String(current.rev) } });
+    update(id, input, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        const expectedRevision = callOptions?.expectedRevision === undefined ? undefined : Number(callOptions.expectedRevision);
+        if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) throw new WorkValidationError("expectedRevision must be an Azure DevOps revision number", { provider: "azure-devops", details: { expectedRevision: callOptions?.expectedRevision } });
+        if (input.assigneeIds && input.assigneeIds.length > 1) throw new WorkValidationError("Azure DevOps supports one assignee per work item", { provider: "azure-devops", details: { field: "assigneeIds" } });
+        const current = await getRaw(id, callOptions?.signal);
+        const currentItem = mapWorkItem(current, organization, project, states, kinds);
+        const patch: JsonPatchOperation[] = [{ op: "test", path: "/fields/System.TeamProject", value: field(current, "System.TeamProject") }];
+        if (expectedRevision !== undefined) patch.push({ op: "test", path: "/rev", value: expectedRevision });
+        const changes = patchFor(input, current);
+        patch.push(...changes);
+        if (patch.every((operation) => operation.op === "test")) {
+          const canBeNoOp = input.parentId !== undefined || input.description === null || input.priority === "none" || input.assigneeIds?.length === 0;
+          if (!canBeNoOp) throw new WorkValidationError("Update must contain at least one changed field", { provider: "azure-devops" });
+          if (callOptions?.expectedRevision !== undefined && String(current.rev) !== callOptions.expectedRevision) {
+            throw new WorkConflictError("Azure DevOps work item changed before the no-op update", { provider: "azure-devops", details: { expected: callOptions.expectedRevision, actual: String(current.rev) } });
+          }
+          verifyApplied(currentItem, input);
+          return currentItem;
         }
-        verifyApplied(currentItem, input);
-        return currentItem;
-      }
-      const raw = await request<AzureWorkItem>(`/_apis/wit/workitems/${encodeURIComponent(id)}?$expand=relations&api-version=7.1`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json-patch+json" },
-        body: JSON.stringify(patch),
-        ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        const raw = await send(() => request<AzureWorkItem>(`/_apis/wit/workitems/${encodeURIComponent(id)}?$expand=relations&api-version=7.1`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json-patch+json" },
+          body: JSON.stringify(patch),
+          ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }));
+        const item = mapWorkItem(raw, organization, project, states, kinds);
+        verifyApplied(item, input);
+        return item;
       });
-      const item = mapWorkItem(raw, organization, project, states, kinds);
-      verifyApplied(item, input);
-      return item;
     },
 
-    async addComment(id, input: AddCommentInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "azure-devops" });
-      mapWorkItem(await getRaw(id, callOptions?.signal), organization, project, states, kinds);
-      const comment = await request<AzureComment>(`/_apis/wit/workItems/${encodeURIComponent(id)}/comments?format=markdown&api-version=7.1-preview.4`, {
-        method: "POST", body: JSON.stringify({ text: input.body }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+    addComment(id, input: AddCommentInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "azure-devops" });
+        mapWorkItem(await getRaw(id, callOptions?.signal), organization, project, states, kinds);
+        const comment = await send(() => request<AzureComment>(`/_apis/wit/workItems/${encodeURIComponent(id)}/comments?format=markdown&api-version=7.1-preview.4`, {
+          method: "POST", body: JSON.stringify({ text: input.body }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }));
+        return mapComment(comment);
       });
-      return mapComment(comment);
     },
 
     async listComments(id, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {

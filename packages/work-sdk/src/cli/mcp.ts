@@ -5,6 +5,7 @@ import { createWorkClient } from "../client.js";
 import { WorkConflictError, WorkValidationError } from "../errors.js";
 import { fingerprint, withoutUndefined } from "../internal.js";
 import type { CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, PreparedWorkChange, UpdateWorkItemInput, WorkItem } from "../types.js";
+import { commitOrReconcile } from "./commit.js";
 import { type Connection, isReadOnly, itemId, redactor } from "./connection.js";
 import { failure } from "./failure.js";
 import type { CliIo } from "./io.js";
@@ -229,7 +230,7 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
       if (!change) throw new WorkValidationError("Unknown plan_id. Only a plan returned by a prepare tool of this session can be committed.");
       const summary = redact.text(approvalSummary(change, connection.storeScope));
       if (!sameSummary(input.summary, summary)) throw new WorkValidationError(`The summary does not belong to this plan. The plan is: ${summary}`);
-      const result = await client.commit(change, { idempotencyKey: idempotencyKey(change), ...call() });
+      const { result, recovered } = await commitOrReconcile(client, change, { idempotencyKey: idempotencyKey(change), call });
       // The agent's own write is no surprise to it, unless it had already missed an edit before.
       if (!result.replayed && (change.action === "create" || seen.get(result.item.id) === change.expectedRevision)) remember(result.item);
       return {
@@ -237,7 +238,7 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
         summary,
         item: withoutRaw(result.item),
         ...(result.comment ? { comment: withoutRaw(result.comment) } : {}),
-        ...(result.replayed ? { note: "The same write was already applied in this session, so nothing was sent again." } : {}),
+        ...(recovered ? { note: "The answer of the provider was lost, but this comment is on the item. Nothing has to be sent again." } : result.replayed ? { note: "The same write was already applied in this session, so nothing was sent again." } : {}),
       };
     }));
     return server;
