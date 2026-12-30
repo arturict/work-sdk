@@ -57,7 +57,7 @@ npx -y work-sdk update 123 --state completed --yes --expect-plan "$PLAN" --json
 
 `create` and `comment` work the same way. Pass long text with `--body-file` or `--description-file`; `-` reads stdin.
 
-- `--label` and `--assignee` on `update` replace the whole set. Read the item first and pass every value that should stay.
+- To change single labels, use `--add-label <name>` and `--remove-label <name>`; the other labels stay. `--label` and `--assignee` on `update` replace the whole set: read the item first and pass every value that should stay.
 - When a retry is possible, such as in a script or CI job, add `--idempotency-key` with a key taken from the event, for example `deploy-481-comment`. Never use a random value.
 - Never add `--retry-unknown` on your own. It sends again although an earlier run may have arrived, so the user has to look first.
 - Do not add `--accept-warnings` on your own. The warning `possible_duplicate` means that the same comment is already there: report its link instead of posting again. Any other warning means that the provider ignores a field: remove the field or ask the user.

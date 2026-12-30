@@ -43,7 +43,7 @@ const COMMANDS: Readonly<Record<string, { options: Options; id: boolean }>> = {
   create: { id: false, options: { ...FIELDS, ...WRITE, kind: text, project: text } },
   update: {
     id: true,
-    options: { ...FIELDS, ...WRITE, "clear-description": flag, "clear-labels": flag, "clear-assignees": flag, "clear-parent": flag },
+    options: { ...FIELDS, ...WRITE, "add-label": many, "remove-label": many, "clear-description": flag, "clear-labels": flag, "clear-assignees": flag, "clear-parent": flag },
   },
   comment: { id: true, options: { ...WRITE, body: text, "body-file": text } },
   doctor: { id: false, options: {} },
@@ -143,8 +143,13 @@ async function updateInput(io: CliIo, flags: Flags): Promise<UpdateWorkItemInput
     priority: flags.choice("priority", PRIORITIES),
     assigneeIds: clearable("assignee", flags.list("assignee"), "clear-assignees", []),
     labels: clearable("label", flags.list("label"), "clear-labels", []),
+    addLabels: flags.list("add-label"),
+    removeLabels: flags.list("remove-label"),
     parentId: clearable("parent", flags.text("parent"), "clear-parent", null),
   });
+  if (input.labels && (input.addLabels || input.removeLabels)) {
+    throw new UsageError("--label and --clear-labels replace every label. Use either them or --add-label and --remove-label");
+  }
   if (!Object.keys(input).length) throw new UsageError("update needs at least one field, for example --state completed");
   return input;
 }

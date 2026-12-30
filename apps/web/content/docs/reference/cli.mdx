@@ -42,7 +42,7 @@ npx work-sdk update 123 --state completed
 npx work-sdk comment 123 --body-file notes.md
 ```
 
-`--label` and `--assignee` replace the whole set on `update`; the diff shows the values before and after. `comments` starts with the newest one. `npx work-sdk --help` lists every option.
+On `update`, `--add-label` and `--remove-label` change single labels and leave the others alone. `--label` and `--assignee` replace the whole set. The diff always shows the values before and after. `comments` starts with the newest one. `npx work-sdk --help` lists every option.
 
 ## Confirm a write [#confirm]
 

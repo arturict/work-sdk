@@ -118,7 +118,11 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
     title: z.string().min(1).optional(),
     description: z.string().nullable().optional().describe("Replaces the whole description; null empties it"),
     assignee_ids: assignees.optional().describe("Replaces all assignees; an empty list removes them"),
-    ...(capabilities.labels ? { labels: z.array(z.string()).optional().describe("Replaces all labels; read the item first to keep existing ones") } : {}),
+    ...(capabilities.labels ? {
+      labels: z.array(z.string()).optional().describe("Replaces all labels. To change single ones, use add_labels and remove_labels instead"),
+      add_labels: z.array(z.string().min(1)).min(1).optional().describe("Adds these and keeps the others"),
+      remove_labels: z.array(z.string().min(1)).min(1).optional().describe("Removes these and keeps the others"),
+    } : {}),
     ...(capabilities.states ? { state: z.string().optional().describe(`One of ${STATES.join(", ")}, or a state name of the provider`) } : {}),
     ...(capabilities.priorities ? { priority: priority.optional() } : {}),
     ...(capabilities.parentLinks ? { parent_id: z.string().nullable().optional().describe("null removes the parent") } : {}),
@@ -133,8 +137,8 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
   }).strict();
 
   /** Tool arguments use snake_case, the library uses camelCase. */
-  const fields = ({ assignee_ids, parent_id, id: _id, ...rest }: Record<string, unknown>): unknown =>
-    withoutUndefined({ ...rest, assigneeIds: assignee_ids, parentId: parent_id });
+  const fields = ({ assignee_ids, parent_id, add_labels, remove_labels, id: _id, ...rest }: Record<string, unknown>): unknown =>
+    withoutUndefined({ ...rest, assigneeIds: assignee_ids, parentId: parent_id, addLabels: add_labels, removeLabels: remove_labels });
 
   const reads = { readOnlyHint: true, openWorldHint: true };
 

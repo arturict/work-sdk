@@ -29,6 +29,7 @@ create    --title <text>  --description <text> | --description-file <path|->
 update    the same fields except --kind and --project. --label and --assignee
           replace the whole set. Empty a field with --clear-description,
           --clear-labels, --clear-assignees, or --clear-parent
+          --add-label <name>...  --remove-label <name>...  keep the other labels
 comment   --body <text> | --body-file <path|->
           Warns when a recent comment has the same text
 mcp       --read-only        Offer only the reading tools

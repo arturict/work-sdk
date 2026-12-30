@@ -95,7 +95,12 @@ export interface UpdateWorkItemInput {
   state?: string;
   priority?: WorkItemPriority;
   assigneeIds?: string[];
+  /** Replaces all labels. Use `addLabels` and `removeLabels` to leave the others alone. */
   labels?: string[];
+  /** Labels to add. Ones the item already has are ignored. Cannot be combined with `labels`. */
+  addLabels?: string[];
+  /** Labels to remove. Ones the item does not have are ignored. Cannot be combined with `labels`. */
+  removeLabels?: string[];
   parentId?: string | null;
 }
 
@@ -118,6 +123,11 @@ export interface WorkCapabilities {
   /** Whether existing comments can be read. Absent on adapters written before this capability existed. */
   listComments?: boolean;
   labels: boolean;
+  /**
+   * Set by adapters whose `update` accepts `addLabels` and `removeLabels`. For others the client sends the complete
+   * set instead. `ignoreCase` says whether the provider treats `Bug` and `bug` as the same label.
+   */
+  labelChanges?: { ignoreCase: boolean };
   multipleAssignees: boolean;
   priorities: boolean;
   parentLinks: boolean;

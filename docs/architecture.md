@@ -35,6 +35,8 @@ Adapters expose an opaque revision string. Depending on the provider it may deri
 
 ## Comments
 
+`addLabels` and `removeLabels` exist because replacing a complete set from an old read removes labels that others added. The plan keeps the request as it was made and shows the complete set before and after. An adapter that accepts both sets `capabilities.labelChanges`; for others the client sends the complete set, calculated from the item it reads at commit.
+
 `listComments` returns the newest comments first on every provider, because recent comments are what a caller needs to recognize a repetition. It is optional in `WorkAdapter`, so adapters written before it existed keep working, and `client.capabilities.listComments` is always set. A page may hold fewer comments than requested.
 
 ## Capability model

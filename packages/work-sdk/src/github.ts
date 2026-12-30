@@ -7,7 +7,7 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { afterCreate, httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
-import { fingerprint, pageLimit, sameNames } from "./internal.js";
+import { assertLabelChanges, fingerprint, pageLimit, sameNames, withAllLabels } from "./internal.js";
 import { githubItemState, githubKind } from "./mapping.js";
 import type {
   AddCommentInput,
@@ -263,7 +263,7 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
   return {
     provider: "github",
     capabilities: Object.freeze({
-      create: true, update: true, comments: true, listComments: true, labels: true, multipleAssignees: true,
+      create: true, update: true, comments: true, listComments: true, labels: true, labelChanges: { ignoreCase: true }, multipleAssignees: true,
       priorities: false, parentLinks: false, states: true, customStates: false, search: false,
       optimisticConcurrency: true,
       concurrency: { update: "preflight", comment: "preflight" } as const,
@@ -324,14 +324,16 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
         return created;
       });
     },
-    update(id, input, callOptions) {
+    update(id, changes, callOptions) {
       return trackWrites(async (send) => {
         throwIfAborted(callOptions?.signal);
-        rejectUnsupported(input);
+        rejectUnsupported(changes);
+        assertLabelChanges(changes, true, "github");
         const current = await get(id, callOptions?.signal);
         if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
           throw new WorkConflictError("GitHub issue changed after it was prepared", { provider: "github", details: { expected: callOptions.expectedRevision, actual: current.revision } });
         }
+        const input = withAllLabels(changes, current.labels.map((label) => label.name), true);
         const payload: Record<string, unknown> = {};
         if (input.title !== undefined) payload.title = input.title;
         if (input.description !== undefined) payload.body = input.description;

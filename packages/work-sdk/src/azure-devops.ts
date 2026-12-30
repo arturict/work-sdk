@@ -9,7 +9,7 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
-import { pageLimit, requiredOption, sameNames } from "./internal.js";
+import { assertLabelChanges, pageLimit, requiredOption, sameNames, withAllLabels } from "./internal.js";
 import { AZURE_KINDS, AZURE_PRIORITIES, AZURE_STATES, azureTags } from "./mapping.js";
 import type {
   AddCommentInput,
@@ -354,7 +354,7 @@ export function azureDevOpsWorkAdapter(options: AzureDevOpsWorkAdapterOptions): 
   return {
     provider: "azure-devops",
     capabilities: Object.freeze({
-      create: true, update: true, comments: true, listComments: true, labels: true, multipleAssignees: false,
+      create: true, update: true, comments: true, listComments: true, labels: true, labelChanges: { ignoreCase: true }, multipleAssignees: false,
       priorities: true, parentLinks: true, states: true, customStates: true, search: true,
       optimisticConcurrency: true,
       concurrency: { update: "atomic", comment: "preflight" } as const,
@@ -421,16 +421,20 @@ export function azureDevOpsWorkAdapter(options: AzureDevOpsWorkAdapterOptions): 
       });
     },
 
-    update(id, input, callOptions) {
+    update(id, requested, callOptions) {
       return trackWrites(async (send) => {
         throwIfAborted(callOptions?.signal);
         const expectedRevision = callOptions?.expectedRevision === undefined ? undefined : Number(callOptions.expectedRevision);
         if (expectedRevision !== undefined && (!Number.isInteger(expectedRevision) || expectedRevision < 1)) throw new WorkValidationError("expectedRevision must be an Azure DevOps revision number", { provider: "azure-devops", details: { expectedRevision: callOptions?.expectedRevision } });
-        if (input.assigneeIds && input.assigneeIds.length > 1) throw new WorkValidationError("Azure DevOps supports one assignee per work item", { provider: "azure-devops", details: { field: "assigneeIds" } });
+        assertLabelChanges(requested, true, "azure-devops");
+        if (requested.assigneeIds && requested.assigneeIds.length > 1) throw new WorkValidationError("Azure DevOps supports one assignee per work item", { provider: "azure-devops", details: { field: "assigneeIds" } });
         const current = await getRaw(id, callOptions?.signal);
         const currentItem = mapWorkItem(current, organization, project, states, kinds);
+        const input = withAllLabels(requested, currentItem.labels.map((label) => label.name), true);
         const patch: JsonPatchOperation[] = [{ op: "test", path: "/fields/System.TeamProject", value: field(current, "System.TeamProject") }];
-        if (expectedRevision !== undefined) patch.push({ op: "test", path: "/rev", value: expectedRevision });
+        // The complete set of labels is only right for the revision it was calculated from.
+        const testedRevision = expectedRevision ?? (requested.addLabels || requested.removeLabels ? current.rev : undefined);
+        if (testedRevision !== undefined) patch.push({ op: "test", path: "/rev", value: testedRevision });
         const changes = patchFor(input, current);
         patch.push(...changes);
         if (patch.every((operation) => operation.op === "test")) {

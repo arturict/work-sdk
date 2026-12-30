@@ -1,6 +1,6 @@
 import { WorkConflictError, WorkValidationError } from "./errors.js";
 import { afterCreate, httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
-import { cursorNumber, fingerprint, pageLimit } from "./internal.js";
+import { assertLabelChanges, cursorNumber, fingerprint, pageLimit } from "./internal.js";
 import { jiraKind, jiraPriority, jiraState } from "./mapping.js";
 import type {
   AddCommentInput, CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, UpdateWorkItemInput, WorkAdapter,
@@ -212,7 +212,7 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
   return {
     provider: "jira",
     capabilities: Object.freeze({
-      create: true, update: true, comments: true, listComments: true, labels: true, multipleAssignees: false,
+      create: true, update: true, comments: true, listComments: true, labels: true, labelChanges: { ignoreCase: false }, multipleAssignees: false,
       priorities: true, parentLinks: true, states: true, customStates: true, search: true,
       optimisticConcurrency: true,
       concurrency: { update: "preflight", comment: "preflight" } as const,
@@ -282,6 +282,7 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
       return trackWrites(async (send) => {
         throwIfAborted(callOptions?.signal);
         validateAssignees(input.assigneeIds);
+        assertLabelChanges(input, false, "jira");
         const current = await get(id, callOptions?.signal);
         if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
           throw new WorkConflictError("Jira issue changed after it was prepared", { provider: "jira", details: { expected: callOptions.expectedRevision, actual: current.revision } });
@@ -292,6 +293,8 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
         if (input.description !== undefined) fields.description = input.description === null ? null : toAdf(input.description);
         if (input.assigneeIds !== undefined) fields.assignee = input.assigneeIds[0] ? { accountId: input.assigneeIds[0] } : null;
         if (input.labels !== undefined) fields.labels = input.labels;
+        const labelOperations = [...(input.addLabels ?? []).map((add) => ({ add })), ...(input.removeLabels ?? []).map((remove) => ({ remove }))];
+        if (labelOperations.length) update.labels = labelOperations;
         if (input.priority !== undefined) fields.priority = input.priority === "none" ? null : { name: requirePriorityName(input.priority, options.priorityNameByCanonical) };
         if (input.parentId !== undefined) {
           if (input.parentId === null) update.parent = [{ set: { none: true } }];

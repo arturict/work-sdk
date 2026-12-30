@@ -9,7 +9,7 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { afterCreate, isRefusal, providerFetch, requireFields, requireList, retryAfterMs, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
-import { fingerprint, pageLimit } from "./internal.js";
+import { assertLabelChanges, fingerprint, labelChanges, pageLimit } from "./internal.js";
 import { linearPriority, linearState } from "./mapping.js";
 import type {
   AddCommentInput, CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, UpdateWorkItemInput, WorkAdapter,
@@ -245,7 +245,7 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
   return {
     provider: "linear",
     capabilities: Object.freeze({
-      create: Boolean(options.teamId), update: true, comments: true, listComments: true, labels: true, multipleAssignees: false,
+      create: Boolean(options.teamId), update: true, comments: true, listComments: true, labels: true, labelChanges: { ignoreCase: true }, multipleAssignees: false,
       priorities: true, parentLinks: true, states: true, customStates: true, search: true,
       optimisticConcurrency: true,
       concurrency: { update: "preflight", comment: "preflight" } as const,
@@ -306,6 +306,7 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
       return trackWrites(async (send) => {
         throwIfAborted(callOptions?.signal);
         validateSingleAssignee(input.assigneeIds);
+        assertLabelChanges(input, true, "linear");
         const current = await get(id, callOptions?.signal);
         if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
           throw new WorkConflictError("Linear issue changed after it was prepared", { provider: "linear", details: { expected: callOptions.expectedRevision, actual: current.revision } });
@@ -317,6 +318,9 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
         if (input.description !== undefined) updateInput.description = input.description;
         if (input.assigneeIds !== undefined) updateInput.assigneeId = input.assigneeIds[0] ?? null;
         if (input.labels !== undefined) updateInput.labelIds = await resolveLabels(input.labels, teamId, callOptions?.signal);
+        const { add, remove } = labelChanges(current.labels.map((label) => label.name), input, true);
+        if (add.length) updateInput.addedLabelIds = await resolveLabels(add, teamId, callOptions?.signal);
+        if (remove.length) updateInput.removedLabelIds = current.labels.filter((label) => remove.includes(label.name)).map((label) => label.id);
         if (input.state !== undefined) updateInput.stateId = await resolveState(input.state, teamId, callOptions?.signal);
         if (input.priority !== undefined) updateInput.priority = priorityValue(input.priority);
         if (input.parentId !== undefined) updateInput.parentId = input.parentId;

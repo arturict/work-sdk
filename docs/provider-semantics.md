@@ -10,17 +10,19 @@ GitHub redirects a transferred issue to its new repository. The adapter compares
 
 GitHub returns the comments of an issue oldest first and offers no other order. The adapter asks for the first page, follows the link to the last one, and pages backwards. The page size is part of the cursor.
 
+Added and removed labels are sent as the complete set, calculated from the issue read immediately before the write. A label that someone else changes between that read and the write is lost. GitHub's endpoints for single labels would need one more request per change, and a failure between them would leave the update half done.
+
 GitHub does not document general idempotency for issue mutations. Use a durable `IdempotencyStore` in distributed applications.
 
 ## Linear
 
-Linear uses GraphQL, cursor pagination, Markdown descriptions, arbitrary workflow states, one primary assignee, and a fixed priority scale: none, urgent, high, medium, low. The adapter maps this scale without guessing. The `duplicate` state type maps to `canceled`. Updates resolve state and label names in the team of the issue. Listed comments include replies and comments on the description. An adapter without `teamId` is explicitly read/update-only and reports `capabilities.create: false`.
+Linear uses GraphQL, cursor pagination, Markdown descriptions, arbitrary workflow states, one primary assignee, and a fixed priority scale: none, urgent, high, medium, low. The adapter maps this scale without guessing. The `duplicate` state type maps to `canceled`. Updates resolve state and label names in the team of the issue. Added and removed labels are sent as such, so other labels are not touched. Listed comments include replies and comments on the description. An adapter without `teamId` is explicitly read/update-only and reports `capabilities.create: false`.
 
 ## GitLab
 
 GitLab Issues has an opened/closed lifecycle, Markdown descriptions and notes, numeric user IDs, and project-scoped issue IIDs. The adapter supports GitLab.com and Self-Managed through REST v4. It maps opened issues to `unstarted`, closed issues to `completed`, GitLab tasks to `task`, and incidents or test cases to `other`.
 
-GitLab creates missing labels as a side effect of issue writes. Work SDK rejects unknown labels by default and requires `allowCreateLabels: true` for that behavior. Multiple assignees are tier-dependent and remain disabled unless `multipleAssignees: true` is configured. Bug, story, epic, and subtask mappings must be explicit through `issueTypeByKind`; the adapter never silently flattens them.
+GitLab creates missing labels as a side effect of issue writes. Work SDK rejects unknown labels by default and requires `allowCreateLabels: true` for that behavior. Added and removed labels are sent as such, so other labels are not touched. Multiple assignees are tier-dependent and remain disabled unless `multipleAssignees: true` is configured. Bug, story, epic, and subtask mappings must be explicit through `issueTypeByKind`; the adapter never silently flattens them.
 
 GitLab executes quick actions such as `/close` found in notes and descriptions. That would be a second change nobody approved, so the adapter refuses text with a line that starts with such a command before it sends anything. This includes lines in code blocks, because only GitLab's own parser knows for certain which ones it runs.
 
@@ -31,6 +33,8 @@ GitLab does not expose an atomic issue revision precondition through the REST is
 ## Jira Cloud
 
 Jira is metadata- and workflow-driven. Search requires bounded JQL, so an unfiltered `list` sends a `created` restriction that matches every issue. Status changes use available transitions rather than normal issue edits. Descriptions and comments use Atlassian Document Format, so the adapter performs a conservative Markdown-compatible text conversion and retains native payloads on returned objects.
+
+Added and removed labels are sent as edit operations, so other labels are not touched.
 
 Projects, issue types, editable fields, priorities, and transitions can vary by tenant and user permissions. Capability flags describe the adapter surface; an individual operation may still be rejected by provider metadata or authorization. Configure localized or custom priority names with `priorityNameByCanonical`. A canonical state that matches multiple available transitions fails as ambiguous instead of selecting the first workflow edge.
 
@@ -44,6 +48,6 @@ Discovery uses escaped WIQL followed by batch hydration. Pagination cursors repr
 
 Comments use the preview version `7.1-preview.4` of the API, the version Microsoft documents for them.
 
-Mutations use JSON Patch. Prepared revisions become an atomic `test /rev` operation, parent changes replace `System.LinkTypes.Hierarchy-Reverse` relations, and important returned fields are verified. Azure priority values 1–4 map to urgent, high, medium, and low.
+Mutations use JSON Patch. Prepared revisions become an atomic `test /rev` operation, parent changes replace `System.LinkTypes.Hierarchy-Reverse` relations, and important returned fields are verified. Tags are one text field, so added and removed labels are sent as the complete set; `test /rev` makes that safe. Azure priority values 1–4 map to urgent, high, medium, and low.
 
 Microsoft Entra bearer tokens are the recommended production authentication method. PAT authentication is supported for scripts and prototypes but should be narrowly scoped and rotated.

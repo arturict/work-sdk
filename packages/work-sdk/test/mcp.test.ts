@@ -132,6 +132,18 @@ describe("prepare and commit", () => {
     expect(writes(adapter)[0]).toMatchObject({ input: { title: "New", assigneeIds: ["sam"], parentId: "1", labels: ["a"], priority: "high" } });
   });
 
+  it("changes single labels and keeps the others", async () => {
+    const { adapter, connection } = memory();
+    await adapter.update("1", { labels: ["a", "b"] });
+    const session = await open(connection);
+    await session.call("get", { id: "1" });
+    expect((await session.call("prepare_update", { id: "1", labels: ["x"], add_labels: ["c"] })).text).toContain("not both");
+    const plan = (await session.call("prepare_update", { id: "1", add_labels: ["c"], remove_labels: ["a"] })).data;
+    expect(plan.summary).toContain("labels");
+    const receipt = await session.call("commit", { plan_id: plan.plan_id, summary: plan.summary });
+    expect(receipt.data.item.labels.map((label: { name: string }) => label.name)).toEqual(["b", "c"]);
+  });
+
   it("refuses invented plans, foreign summaries, and extra arguments", async () => {
     const { adapter, connection } = memory();
     const session = await open(connection);
