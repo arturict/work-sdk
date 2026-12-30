@@ -65,7 +65,7 @@ claude mcp add work-sdk -- npx -y work-sdk mcp
 codex mcp add work-sdk -- npx -y work-sdk mcp
 ```
 
-The agent gets the tools `list`, `get`, `prepare_create`, `prepare_update`, `prepare_comment`, and `commit`, as far as the provider and its configuration allow them. Only `commit` writes. It accepts only a prepared plan, and its approval prompt shows the new content. An update is refused when the item changed since the agent last read it. Add `--read-only` to leave out all writes, or `--demo` to try it without an account. [Setup for other hosts](https://work-sdk.vercel.app/docs/guides/mcp)
+The agent gets the tools `list`, `get`, `list_comments`, `prepare_create`, `prepare_update`, `prepare_comment`, and `commit`, as far as the provider and its configuration allow them. Only `commit` writes. It accepts only a prepared plan, and its approval prompt shows the new content. An update is refused when the item changed since the agent last read it. Add `--read-only` to leave out all writes, or `--demo` to try it without an account. [Setup for other hosts](https://work-sdk.vercel.app/docs/guides/mcp)
 
 ## Agent skill
 
@@ -125,6 +125,8 @@ await work.commit(plan, { idempotencyKey: "deploy:481:comment" });
 
 The same key with the same content returns the first receipt instead of posting again. The same key with different content fails.
 
+Without a key, `work.prepareComment(id, input, { checkDuplicates: true })` reads the newest comments and warns when one has the same text. The command line and the MCP server always check this.
+
 | Error | Meaning |
 | --- | --- |
 | `WorkConflictError` | The item changed, or the key belongs to a different write. Prepare again. |
@@ -136,7 +138,7 @@ The same key with the same content returns the first receipt instead of posting 
 ### What it does not do
 
 - For GitHub, GitLab, Linear, and Jira a very small window remains between the check and the write. Only Azure DevOps updates are atomic.
-- Without an idempotency key, the library does not recognize a repeated comment.
+- Without an idempotency key, the library recognizes a repeated comment only with `checkDuplicates`. That check covers about the last 100 comments, and two processes that check at the same moment both see nothing.
 - The default key store belongs to one client in one process. Pass the same `idempotencyStore` to several clients. Several processes or serverless functions need [a shared store with an atomic claim](https://github.com/arturict/work-sdk/blob/main/docs/idempotency.md).
 - It covers issues and comments, not the complete API of a provider. If you only read data or need features of one provider, its own SDK is the better choice.
 

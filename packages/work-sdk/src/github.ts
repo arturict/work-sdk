@@ -7,11 +7,12 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
-import { fingerprint, sameNames } from "./internal.js";
+import { fingerprint, pageLimit, sameNames } from "./internal.js";
 import { githubItemState, githubKind } from "./mapping.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
+  ListCommentsInput,
   ListWorkItemsInput,
   UpdateWorkItemInput,
   WorkAdapter,
@@ -151,6 +152,18 @@ function parseCursor(cursor: string | undefined): number {
   return Number(match[1]);
 }
 
+/** The page size is part of the cursor, because the page numbers mean nothing without it. */
+function parseCommentCursor(cursor: string): { size: number; page: number } {
+  const match = /^github:comments:(\d{1,3}):(\d{1,9})$/.exec(cursor);
+  const [size, page] = [Number(match?.[1]), Number(match?.[2])];
+  if (!match || size < 1 || size > 100 || page < 1) throw new WorkValidationError("Invalid GitHub comment cursor", { provider: "github", details: { cursor } });
+  return { size, page };
+}
+
+function lastPage(response: Response): number {
+  return Number(/[?&]page=(\d+)[^>]*>\s*;\s*rel="last"/.exec(response.headers.get("link") ?? "")?.[1] ?? 1);
+}
+
 function githubState(input: string): { state: "open" | "closed"; state_reason?: "completed" | "not_planned" } {
   const normalized = input.toLowerCase();
   if (["open", "backlog", "unstarted", "started", "reopened"].includes(normalized)) return { state: "open" };
@@ -250,7 +263,7 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
   return {
     provider: "github",
     capabilities: Object.freeze({
-      create: true, update: true, comments: true, labels: true, multipleAssignees: true,
+      create: true, update: true, comments: true, listComments: true, labels: true, multipleAssignees: true,
       priorities: false, parentLinks: false, states: true, customStates: false, search: false,
       optimisticConcurrency: true,
       concurrency: { update: "preflight", comment: "preflight" } as const,
@@ -332,6 +345,27 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
         method: "POST", body: JSON.stringify({ body: input.body }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
       });
       return mapComment(body);
+    },
+    /** GitHub sorts comments by age only, so the newest are on the last page and the cursor counts down. */
+    async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
+      throwIfAborted(callOptions?.signal);
+      const size = pageLimit(input.limit, 30, "github");
+      const read = async (perPage: number, page: number) => {
+        const { body, response } = await request<GitHubComment[]>(`${repoPath}/issues/${encodeURIComponent(id)}/comments?per_page=${perPage}&page=${page}`, {
+          ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        });
+        return { comments: requireList("github", "GitHub", body), last: lastPage(response) };
+      };
+      const position = input.cursor ? parseCommentCursor(input.cursor) : { size, page: 1 };
+      let { comments, last } = await read(position.size, position.page);
+      if (!input.cursor && last > 1) {
+        position.page = last;
+        ({ comments } = await read(size, last));
+      }
+      return {
+        items: comments.map(mapComment).reverse(),
+        ...(position.page > 1 ? { nextCursor: `github:comments:${position.size}:${position.page - 1}` } : {}),
+      };
     },
   };
 }

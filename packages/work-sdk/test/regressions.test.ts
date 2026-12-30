@@ -43,9 +43,9 @@ const memory = () => memoryWorkAdapter({ items: [workItemFixture({ id: "1", iden
 describe("idempotency scope", () => {
   const github = () => {
     let posts = 0;
-    const fetch: WorkFetch = async (_url, init) => init?.method === "POST"
+    const fetch: WorkFetch = async (url, init) => init?.method === "POST"
       ? reply({ id: ++posts, body: "Hi", created_at: "2026-01-01T00:00:00Z" })
-      : reply(issue);
+      : reply(String(url).includes("/comments?") ? [] : issue);
     return { fetch, posts: () => posts };
   };
   const command = ["comment", "1", "--body", "Hi", "--yes", "--json", "--idempotency-key", "event"];

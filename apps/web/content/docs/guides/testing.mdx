@@ -68,7 +68,7 @@ The adapter returned by `memoryWorkAdapter` is a `MemoryWorkAdapter`, which exte
 - `clearCalls()` — reset the call log while keeping items and comments.
 - `clear()` — reset items, comments, the call log, and internal id counters.
 
-Each `MemoryAdapterCall` records the `operation` (`"list"`, `"get"`, `"create"`, `"update"`, or `"addComment"`), a cloned copy of the input, the `signal` (if any), and — for updates — the `expectedRevision` passed by the caller.
+Each `MemoryAdapterCall` records the `operation` (`"list"`, `"get"`, `"create"`, `"update"`, `"addComment"`, or `"listComments"`), a cloned copy of the input, the `signal` (if any), and — for updates — the `expectedRevision` passed by the caller.
 
 ```ts title="inspect-calls.test.ts"
 import { memoryWorkAdapter, workItemFixture } from "work-sdk/testing";

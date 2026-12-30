@@ -5,9 +5,11 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { throwIfAborted } from "./http.js";
+import { pageLimit } from "./internal.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
+  ListCommentsInput,
   ListWorkItemsInput,
   UpdateWorkItemInput,
   WorkAdapter,
@@ -24,6 +26,7 @@ export const fullWorkCapabilities: Readonly<WorkCapabilities> = Object.freeze({
   create: true,
   update: true,
   comments: true,
+  listComments: true,
   labels: true,
   multipleAssignees: true,
   priorities: true,
@@ -76,7 +79,8 @@ export type MemoryAdapterCall =
       expectedRevision: string | undefined;
       signal: AbortSignal | undefined;
     }
-  | { operation: "addComment"; id: string; input: AddCommentInput; signal: AbortSignal | undefined };
+  | { operation: "addComment"; id: string; input: AddCommentInput; signal: AbortSignal | undefined }
+  | { operation: "listComments"; id: string; input: ListCommentsInput; signal: AbortSignal | undefined };
 
 export interface MemoryWorkAdapter extends WorkAdapter {
   readonly calls: MemoryAdapterCall[];
@@ -271,17 +275,30 @@ export function memoryWorkAdapter(options: MemoryWorkAdapterOptions = {}): Memor
       throwIfAborted(callOptions?.signal);
       calls.push({ operation: "addComment", id, input: structuredClone(input), signal: callOptions?.signal });
       if (!capabilities.comments) unsupported(provider, "comments");
-      find(id);
+      const itemId = find(id).id;
       if (!input.body.trim()) throw new WorkValidationError("body must not be empty");
       const comment = workCommentFixture({
         id: `comment-${nextComment++}`,
         body: input.body,
         createdAt: now().toISOString(),
       });
-      const comments = commentStore.get(id) ?? [];
+      const comments = commentStore.get(itemId) ?? [];
       comments.push(structuredClone(comment));
-      commentStore.set(id, comments);
+      commentStore.set(itemId, comments);
       return structuredClone(comment);
+    },
+
+    async listComments(id, input = {}, callOptions): Promise<WorkPage<WorkComment>> {
+      throwIfAborted(callOptions?.signal);
+      calls.push({ operation: "listComments", id, input: structuredClone(input), signal: callOptions?.signal });
+      if (!capabilities.listComments) unsupported(provider, "listing comments");
+      const newestFirst = [...commentStore.get(find(id).id) ?? []].reverse();
+      const offset = pageOffset(input.cursor);
+      const end = offset + pageLimit(input.limit, 30, provider);
+      return {
+        items: structuredClone(newestFirst.slice(offset, end)),
+        ...(end < newestFirst.length ? { nextCursor: `memory:${end}` } : {}),
+      };
     },
 
     clear() {

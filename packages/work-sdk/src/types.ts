@@ -99,6 +99,12 @@ export interface UpdateWorkItemInput {
   parentId?: string | null;
 }
 
+export interface ListCommentsInput {
+  /** Page size from 1 to 100. A page can hold fewer comments and still have a `nextCursor`. */
+  limit?: number;
+  cursor?: string;
+}
+
 export interface AddCommentInput {
   body: string;
 }
@@ -109,6 +115,8 @@ export interface WorkCapabilities {
   create: boolean;
   update: boolean;
   comments: boolean;
+  /** Whether existing comments can be read. Absent on adapters written before this capability existed. */
+  listComments?: boolean;
   labels: boolean;
   multipleAssignees: boolean;
   priorities: boolean;
@@ -131,7 +139,7 @@ export interface WorkChangeField {
 }
 
 export interface WorkWarning {
-  code: "unsupported_field" | "lossy_mapping" | "ambiguous_value" | "provider_limitation";
+  code: "unsupported_field" | "lossy_mapping" | "ambiguous_value" | "provider_limitation" | "possible_duplicate";
   message: string;
   field?: string;
 }
@@ -164,12 +172,23 @@ export interface PreparedCommentWorkChange extends PreparedWorkChangeBase<"comme
   readonly targetId: string;
   readonly current: WorkItem;
   readonly expectedRevision: string;
+  /** Recent comments with the same text, newest first. Absent when `checkDuplicates` was not requested. */
+  readonly duplicates?: WorkComment[];
 }
 
 export type PreparedWorkChange =
   | PreparedCreateWorkChange
   | PreparedUpdateWorkChange
   | PreparedCommentWorkChange;
+
+export interface PrepareCommentOptions {
+  /**
+   * Reads the newest comments of the item and adds a `possible_duplicate` warning when one has the same text.
+   * Needs an adapter that can list comments. Covers about the last 100 comments.
+   */
+  checkDuplicates?: boolean;
+  signal?: AbortSignal;
+}
 
 export interface CommitOptions {
   idempotencyKey?: string;
@@ -212,6 +231,8 @@ export interface WorkAdapter {
   create(input: CreateWorkItemInput, options?: { signal?: AbortSignal }): Promise<WorkItem>;
   update(id: string, input: UpdateWorkItemInput, options?: { expectedRevision?: string; signal?: AbortSignal }): Promise<WorkItem>;
   addComment(id: string, input: AddCommentInput, options?: { signal?: AbortSignal }): Promise<WorkComment>;
+  /** Returns the comments of an item, newest first. */
+  listComments?(id: string, input?: ListCommentsInput, options?: { signal?: AbortSignal }): Promise<WorkPage<WorkComment>>;
 }
 
 export type IdempotencyAcquireResult =

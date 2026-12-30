@@ -4,7 +4,7 @@ import * as z from "zod/v4";
 import { createWorkClient } from "../client.js";
 import { WorkConflictError, WorkValidationError } from "../errors.js";
 import { fingerprint, withoutUndefined } from "../internal.js";
-import type { CreateWorkItemInput, ListWorkItemsInput, PreparedWorkChange, UpdateWorkItemInput, WorkItem } from "../types.js";
+import type { CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, PreparedWorkChange, UpdateWorkItemInput, WorkItem } from "../types.js";
 import { type Connection, isReadOnly, itemId, redactor } from "./connection.js";
 import { failure } from "./failure.js";
 import type { CliIo } from "./io.js";
@@ -75,6 +75,13 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
       ...(change.current?.url ? { url: change.current.url } : {}),
     };
     if (change.action === "update" && !change.changes.length) return { status: "unchanged", ...shared, next: "The item already has these values. There is nothing to commit." };
+    if (change.action === "comment" && change.duplicates?.length) {
+      return {
+        status: "duplicate",
+        existing: withoutRaw(change.duplicates),
+        next: "This comment is already on the item, so there is no plan. Tell the user instead of posting it again. If they want another comment, it needs a different text.",
+      };
+    }
     if (change.warnings.length) {
       return { status: "rejected", ...shared, warnings: change.warnings, next: "The provider would not apply everything. Prepare again without the fields named in the warnings." };
     }
@@ -150,6 +157,22 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
         return withoutRaw(item);
       }));
 
+    if (client.capabilities.listComments) {
+      server.registerTool("list_comments", {
+        title: "List comments",
+        description: "List the comments of a work item, newest first.",
+        inputSchema: z.object({
+          id,
+          limit: z.number().int().min(1).max(100).optional().describe("Default 20"),
+          cursor: z.string().optional().describe("next_cursor of the previous page, which leads to older comments"),
+        }).strict(),
+        annotations: reads,
+      }, ({ id, ...input }) => answer(async () => {
+        const page = await client.listComments(itemId(connection, id), withoutUndefined({ limit: 20, ...input }) as ListCommentsInput, call());
+        return { comments: withoutRaw(page.items), ...(page.nextCursor ? { next_cursor: page.nextCursor } : {}) };
+      }));
+    }
+
     if (readOnlyReason) return server;
 
     if (capabilities.create) {
@@ -181,14 +204,15 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
 
     server.registerTool("prepare_comment", {
       title: "Prepare a comment",
-      description: "Return the diff and plan for a new comment. Writes nothing; call commit to apply it.",
+      description: "Return the diff and plan for a new comment, or the existing comment if a recent one has the same text. Writes nothing; call commit to apply it.",
       inputSchema: z.object({ id, body: z.string().min(1).describe("Markdown or plain text") }).strict(),
       annotations: reads,
     }, (input) => answer(async () => {
       const comment = { body: input.body };
-      const change = await client.prepareComment(itemId(connection, input.id), comment, call());
+      const prepare = (target: string) => client.prepareComment(target, comment, { ...call(), checkDuplicates: client.capabilities.listComments === true });
+      const change = await prepare(itemId(connection, input.id));
       // Linear accepts both ENG-123 and a UUID. One spelling per item keeps repetitions recognizable.
-      return propose(change.targetId === change.current.id ? change : await client.prepareComment(change.current.id, comment, call()));
+      return propose(change.targetId === change.current.id ? change : await prepare(change.current.id));
     }));
 
     server.registerTool("commit", {

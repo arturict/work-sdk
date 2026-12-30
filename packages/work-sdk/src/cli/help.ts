@@ -4,6 +4,7 @@ Usage: work-sdk <command> [options]
 
   list                 List items
   get <id>             Show one item
+  comments <id>        Show the comments of an item, newest first
   create               Create an item
   update <id>          Change fields of an item
   comment <id>         Add a comment
@@ -21,6 +22,7 @@ prompt or pass --yes. To apply exactly what a preview showed, add the
 list      --state <s,...>  backlog, unstarted, started, completed, canceled, open, closed
           --assignee <id>  --label <name>...  --query <text>  --project <id>
           --limit <1-100>  --cursor <cursor>
+comments  --limit <1-100>  --cursor <cursor>
 create    --title <text>  --description <text> | --description-file <path|->
           --kind <kind>  --state <s>  --priority <p>  --label <name>...
           --assignee <id>...  --project <id>  --parent <id>
@@ -28,14 +30,16 @@ update    the same fields except --kind and --project. --label and --assignee
           replace the whole set. Empty a field with --clear-description,
           --clear-labels, --clear-assignees, or --clear-parent
 comment   --body <text> | --body-file <path|->
-mcp       --read-only        Offer only the list and get tools
+          Warns when a recent comment has the same text
+mcp       --read-only        Offer only the reading tools
 
 Writes    -y, --yes                Apply without a prompt
           --dry-run                Only show the diff
           --expect-plan <code>     Fail unless this is the previewed change
           --expect-revision <rev>  Fail if the item is no longer at this revision;
                                    checks nothing about the new content
-          --accept-warnings        Apply although the provider ignores some fields
+          --accept-warnings        Apply despite the warnings, for example although
+                                   the same comment already exists
           --idempotency-key <key>  Never apply the same key twice on this machine
 
 Global    --provider <name>  github, gitlab, linear, jira, azure-devops

@@ -8,11 +8,13 @@ GitHub attaches rate-limit headers to ordinary responses, so the adapter reports
 
 GitHub redirects a transferred issue to its new repository. The adapter compares the issue number and rejects the redirected item, so a prepared change never lands in another repository.
 
+GitHub returns the comments of an issue oldest first and offers no other order. The adapter asks for the first page, follows the link to the last one, and pages backwards. The page size is part of the cursor.
+
 GitHub does not document general idempotency for issue mutations. Use a durable `IdempotencyStore` in distributed applications.
 
 ## Linear
 
-Linear uses GraphQL, cursor pagination, Markdown descriptions, arbitrary workflow states, one primary assignee, and a fixed priority scale: none, urgent, high, medium, low. The adapter maps this scale without guessing. The `duplicate` state type maps to `canceled`. Updates resolve state and label names in the team of the issue. An adapter without `teamId` is explicitly read/update-only and reports `capabilities.create: false`.
+Linear uses GraphQL, cursor pagination, Markdown descriptions, arbitrary workflow states, one primary assignee, and a fixed priority scale: none, urgent, high, medium, low. The adapter maps this scale without guessing. The `duplicate` state type maps to `canceled`. Updates resolve state and label names in the team of the issue. Listed comments include replies and comments on the description. An adapter without `teamId` is explicitly read/update-only and reports `capabilities.create: false`.
 
 ## GitLab
 
@@ -21,6 +23,8 @@ GitLab Issues has an opened/closed lifecycle, Markdown descriptions and notes, n
 GitLab creates missing labels as a side effect of issue writes. Work SDK rejects unknown labels by default and requires `allowCreateLabels: true` for that behavior. Multiple assignees are tier-dependent and remain disabled unless `multipleAssignees: true` is configured. Bug, story, epic, and subtask mappings must be explicit through `issueTypeByKind`; the adapter never silently flattens them.
 
 GitLab executes quick actions such as `/close` found in notes and descriptions. That would be a second change nobody approved, so the adapter refuses text with a line that starts with such a command before it sends anything. This includes lines in code blocks, because only GitLab's own parser knows for certain which ones it runs.
+
+Listed comments leave out system notes such as "changed the description". They include internal notes that the token may read.
 
 GitLab does not expose an atomic issue revision precondition through the REST issue endpoint. The adapter re-reads and compares an opaque revision immediately before an update, but a small race window remains between that read and the PUT request. Closed-state creation is rejected because GitLab's documented create endpoint does not accept the update-only `state_event` parameter.
 
@@ -37,6 +41,8 @@ Azure Boards is process-driven. State names and work-item types vary across Basi
 Work-item IDs are organization-wide, so the adapter verifies `System.TeamProject` on every read and refuses to read, update, or comment on items outside the configured project.
 
 Discovery uses escaped WIQL followed by batch hydration. Pagination cursors represent offsets within a WIQL result window and are opaque to consumers. Azure's WIQL result ordering is not a durable snapshot when items change during a long crawl.
+
+Comments use the preview version `7.1-preview.4` of the API, the version Microsoft documents for them.
 
 Mutations use JSON Patch. Prepared revisions become an atomic `test /rev` operation, parent changes replace `System.LinkTypes.Hierarchy-Reverse` relations, and important returned fields are verified. Azure priority values 1–4 map to urgent, high, medium, and low.
 

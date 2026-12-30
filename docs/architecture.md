@@ -23,6 +23,8 @@ application / agent
 
 `prepareCreate`, `prepareUpdate`, and `prepareComment` return a `PreparedWorkChange`. The plan records the normalized input, field-level diff, warnings, provider, target, expected opaque revision, preparation time, and an integrity fingerprint.
 
+`prepareComment` can compare the text with the newest comments and records the matches in the plan. This is a heuristic for callers without a stable key. It is not atomic, so it does not replace the idempotency protocol. `commit` therefore looks at a duplicate only after the store: a completed key returns its receipt.
+
 `commit` validates that fingerprint, checks the configured idempotency store, re-reads update/comment targets, rejects revision drift, performs the adapter operation, and returns a `CommitResult` receipt.
 
 The default conflict behavior is fail-closed. Callers must prepare again after concurrent changes.
@@ -31,9 +33,13 @@ The default conflict behavior is fail-closed. Callers must prepare again after c
 
 Adapters expose an opaque revision string. Depending on the provider it may derive from an update timestamp, ETag, or a stable hash of relevant fields. Consumers must never parse it.
 
+## Comments
+
+`listComments` returns the newest comments first on every provider, because recent comments are what a caller needs to recognize a repetition. It is optional in `WorkAdapter`, so adapters written before it existed keep working, and `client.capabilities.listComments` is always set. A page may hold fewer comments than requested.
+
 ## Capability model
 
-Provider support is explicit. Capabilities cover create, update, comments, labels, multiple assignees, priorities, parent links, custom states, search, and concurrency guarantees. `concurrency.update` and `concurrency.comment` distinguish `atomic`, `preflight`, and `none`; the legacy `optimisticConcurrency` Boolean remains deprecated. A field that cannot be represented produces a preparation warning instead of disappearing silently.
+Provider support is explicit. Capabilities cover create, update, comments, listing comments, labels, multiple assignees, priorities, parent links, custom states, search, and concurrency guarantees. `concurrency.update` and `concurrency.comment` distinguish `atomic`, `preflight`, and `none`; the legacy `optimisticConcurrency` Boolean remains deprecated. A field that cannot be represented produces a preparation warning instead of disappearing silently.
 
 ## Idempotency
 
