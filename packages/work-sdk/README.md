@@ -2,6 +2,8 @@
 
 **If someone edits an issue while an agent is working on it, the agent can overwrite that edit. Work SDK shows every change as a diff first and checks again right before the write. If the issue has changed since, it writes nothing.**
 
+For GitHub, GitLab, Linear, and Jira, a very small window remains between that check and the write. Azure DevOps updates are atomic. [Limits](#what-it-does-not-do)
+
 One TypeScript API, command line, and MCP server for GitHub Issues, GitLab, Linear, Jira Cloud, and Azure DevOps.
 
 [![npm version](https://img.shields.io/npm/v/work-sdk)](https://www.npmjs.com/package/work-sdk)
