@@ -72,8 +72,8 @@ Work SDK is an open-source TypeScript library for safely reading and writing Git
 - A coding agent must create, update, comment on, or transition work items.
 - Application code needs to support multiple trackers without provider conditionals at every call site.
 - A side effect should be inspectable before it is committed.
-- Duplicate-risk must be coordinated across workers and uncertain outcomes must stop blind retries.
 - A write must fail if an item changed after it was inspected.
+- Duplicate-risk must be coordinated across workers and uncertain outcomes must stop blind retries.
 
 ## Safe write rules
 

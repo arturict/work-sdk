@@ -1,6 +1,6 @@
 ---
 name: work-sdk
-description: Read and safely write issues in GitHub, GitLab, Linear, Jira, or Azure DevOps with Work SDK, through its command line, MCP server, or TypeScript library. Use when asked to list, create, update, close, or comment on issues, tickets, or work items, or to add such writes to a TypeScript project without duplicate comments or overwritten edits.
+description: Read and safely write issues in GitHub, GitLab, Linear, Jira, or Azure DevOps with Work SDK, through its command line, MCP server, or TypeScript library. Use when asked to list, create, update, close, or comment on issues, tickets, or work items, or to add such writes to a TypeScript project without overwriting newer edits or repeating comments.
 license: MIT
 compatibility: Needs Node.js 20 or newer. Reading a real tracker needs network access; every tracker except public GitHub needs credentials.
 metadata:
