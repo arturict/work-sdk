@@ -8,6 +8,7 @@ Usage: work-sdk <command> [options]
   update <id>          Change fields of an item
   comment <id>         Add a comment
   doctor               Check the configuration and the credentials
+  mcp                  Serve the same operations to an agent over stdio (MCP)
 
 Try it without an account:
   work-sdk list --demo
@@ -27,6 +28,7 @@ update    the same fields except --kind and --project. --label and --assignee
           replace the whole set. Empty a field with --clear-description,
           --clear-labels, --clear-assignees, or --clear-parent
 comment   --body <text> | --body-file <path|->
+mcp       --read-only        Offer only the list and get tools
 
 Writes    -y, --yes                Apply without a prompt
           --dry-run                Only show the diff

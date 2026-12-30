@@ -1,0 +1,64 @@
+---
+title: MCP server
+description: Give Claude Code, Codex, Cursor, or another MCP host a small set of issue-tracker tools. Preparing a change returns a diff, and only a prepared plan can be committed.
+seoTitle: MCP server for GitHub, GitLab, Linear, Jira, and Azure DevOps issues
+keywords:
+  - issue tracker MCP server
+  - Claude Code issues
+  - safe agent writes
+---
+
+## Try it without an account [#demo]
+
+```bash
+claude mcp add work-sdk-demo -- npx -y work-sdk mcp --demo
+```
+
+The demo tracker has three items and lives in memory until the session ends.
+
+## Connect a provider [#connect]
+
+The server reads the same environment variables as the [command line](/docs/reference/cli). Run `npx work-sdk doctor` first to check them.
+
+```bash
+claude mcp add work-sdk -- npx -y work-sdk mcp
+codex mcp add work-sdk -- npx -y work-sdk mcp
+```
+
+Hosts that use a JSON file take the same command:
+
+```json title=".cursor/mcp.json"
+{
+  "mcpServers": {
+    "work-sdk": {
+      "command": "npx",
+      "args": ["-y", "work-sdk", "mcp"],
+      "env": { "GITHUB_REPOSITORY": "acme/web" }
+    }
+  }
+}
+```
+
+Some hosts pass only selected variables to a server. If the provider is reported as not configured, name the variables in the host configuration, and keep tokens out of files you commit.
+
+## Tools [#tools]
+
+| Tool | Writes | Returns |
+| --- | --- | --- |
+| `list` | No | Items without descriptions, and a cursor |
+| `get` | No | One item with its description |
+| `prepare_create`, `prepare_update`, `prepare_comment` | No | The diff, a summary, and a `plan_id` |
+| `commit` | Yes | A receipt with the item and the comment |
+
+`commit` takes the `plan_id` and the summary of that plan. The summary has to match, so the approval prompt of your host shows what is about to be written instead of a bare id. Let the host run the other tools freely and ask you before `commit`.
+
+Start the server with `--read-only`, or set `WORK_SDK_READ_ONLY=1`, to offer only `list` and `get`. The server is also read-only when GitHub is configured without a token.
+
+## What it prevents [#guarantees]
+
+- Updating an item that changed since the agent last read it is refused before a plan exists. The agent has to read it again first.
+- A plan fails if the item changed after it was prepared. For GitHub, GitLab, Linear, and Jira this is a check directly before the write, so a very small window remains; Azure DevOps updates are atomic.
+- The same comment or new item is sent once per session, even if the agent prepares it again. The answer says `already_done`.
+- After a lost response the outcome is unknown. The server refuses to repeat that comment or new item and tells the agent to ask you.
+
+Plans and receipts live in the server process. A new session does not know what an earlier one wrote. A shell tool or another MCP server with its own token can still write around these checks.

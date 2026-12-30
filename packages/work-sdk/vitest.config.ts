@@ -1,9 +1,15 @@
-import { defineConfig } from "vitest/config";
+import { existsSync } from "node:fs";
+import { configDefaults, defineConfig } from "vitest/config";
+
+// The Node.js 20 job in CI copies the tests next to a bare Vitest install, without the bundled MCP SDK.
+// There, scripts/pack-smoke.mjs covers the MCP server by driving the packed command.
+const withoutMcpSdk = existsSync(new URL("./node_modules/@modelcontextprotocol", import.meta.url)) ? [] : ["test/mcp.test.ts"];
 
 export default defineConfig({
   test: {
     environment: "node",
     include: ["test/**/*.test.ts"],
+    exclude: [...configDefaults.exclude, ...withoutMcpSdk],
     coverage: {
       provider: "v8",
       reporter: ["text", "json-summary"],

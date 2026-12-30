@@ -10,6 +10,7 @@ export default defineConfig({
   format: ["esm"],
   splitting: true,
   clean: true,
+  metafile: true,
   treeshake: true,
   target: "node20",
   define: { __WORK_SDK_VERSION__: JSON.stringify(version) },

@@ -2,6 +2,23 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { Client } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+
+/** Drives the packed server through the official client, as an agent host would. */
+async function smokeMcp(bin, env) {
+  const client = new Client({ name: "pack-smoke", version: "1.0.0" });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [bin, "mcp", "--demo"], env, stderr: "pipe" }));
+  try {
+    const call = async (name, args) => JSON.parse((await client.callTool({ name, arguments: args })).content[0].text);
+    const plan = await call("prepare_update", { id: "DEMO-1", state: "completed" });
+    const receipt = await call("commit", { plan_id: plan.plan_id, summary: plan.summary });
+    const item = await call("get", { id: "DEMO-1" });
+    if (receipt.status !== "committed" || item.state !== "completed") throw new Error(`MCP smoke failed: ${JSON.stringify(receipt)}`);
+  } finally {
+    await client.close();
+  }
+}
 
 const cwd = resolve(import.meta.dirname, "..");
 const temp = mkdtempSync(join(tmpdir(), "work-sdk-pack-"));
@@ -65,6 +82,7 @@ try {
   expectCli(["comment", "DEMO-1", "--body", "Hi", "--demo", "--yes", "--json"], 0, /"status": "committed"/);
   expectCli(["doctor"], 2, /GITHUB_REPOSITORY/);
   execFileSync(npm, [...npmPrefix, "exec", "--offline", "--", "work-sdk", "list", "--demo"], { cwd: temp, stdio: "pipe" });
+  await smokeMcp(bin, clean);
   console.log(`Packed consumer smoke passed for ${manifest.name}@${manifest.version}`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
