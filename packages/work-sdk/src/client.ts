@@ -165,6 +165,24 @@ async function identicalComments(
   });
 }
 
+/** Leading spaces can make a code block, so only line endings and newlines at the end are ignored. */
+function exactText(body: string): string {
+  return body.replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+}
+
+/**
+ * Whether a comment was certainly created after the plan. No single sign is enough: the list in the plan covers only
+ * recent comments, the last activity may not include comments, and the local clock can differ from the one of the
+ * provider. A clock that is ahead makes a real match look old, which costs a manual check but never a wrong receipt.
+ */
+function isNewSince(plan: PreparedCommentWorkChange, comment: WorkComment): boolean {
+  if (!plan.duplicates || plan.duplicates.some((known) => known.id === comment.id)) return false;
+  const created = Date.parse(comment.createdAt);
+  // Some providers cut their times to whole seconds.
+  const preparedAt = Math.floor(Date.parse(plan.preparedAt) / 1_000) * 1_000;
+  return created > Date.parse(plan.current.updatedAt) && created >= preparedAt;
+}
+
 /** Installation tokens and narrow scopes may not read their own profile. Then nobody can say whose comment it is. */
 async function ownId(adapter: WorkAdapter, options: { signal?: AbortSignal }): Promise<string | undefined> {
   try {
@@ -513,13 +531,9 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       const storeKey = idempotencyKey === undefined ? undefined : storeKeyFor(idempotencyKey);
       if (change.action !== "comment") throw new WorkValidationError("Only comments can be reconciled", { provider: adapter.provider });
       const readOptions = signal ? { signal } : {};
-      const known = new Set(change.duplicates?.map((comment) => comment.id));
-      // An identical comment can be the last activity on the item. Without the list of known ones, only a later time tells them apart.
-      const since = Date.parse(change.current.updatedAt) + (change.duplicates ? 0 : 1);
       const candidates = await identicalComments((page) => listComments(change.targetId, page, readOptions), change.input.body);
       if (!candidates.length) return { status: "not_found" };
-      const exact = (body: string): string => body.replace(/\r\n?/g, "\n").trim();
-      const recent = candidates.filter((match) => !known.has(match.id) && Date.parse(match.createdAt) >= since && exact(match.body) === exact(change.input.body));
+      const recent = candidates.filter((match) => isNewSince(change, match) && exactText(match.body) === exactText(change.input.body));
       const self = recent.length ? await ownId(adapter, readOptions) : undefined;
       const comment = self === undefined ? undefined : recent.filter((match) => match.author?.id === self).at(-1);
       if (!comment) return { status: "unknown", candidates };

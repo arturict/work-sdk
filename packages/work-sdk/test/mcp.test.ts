@@ -238,7 +238,7 @@ describe("prepare and commit", () => {
   });
 
   it.each([["arrived", true], ["is not visible", false]])("blocks a repetition after a lost response when the comment %s", async (_name, arrives) => {
-    const { adapter, connection } = memory();
+    const { adapter, connection } = memory({ now: () => new Date() });
     let attempts = 0;
     const lossy: WorkAdapter = {
       ...adapter,

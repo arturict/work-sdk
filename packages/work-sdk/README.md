@@ -133,7 +133,7 @@ Without a key, `work.prepareComment(id, input, { checkDuplicates: true })` reads
 | `WorkInFlightError` | Another worker is using this key right now. |
 | `WorkAmbiguousCommitError` | The write may have reached the provider. Check before you try again. |
 
-A refusal, for example for missing permissions or an unknown label, arrives as its own error and leaves the key free. For a comment with an unknown outcome, `work.reconcileComment(plan, { idempotencyKey })` looks for it. It counts as sent only when your own account posted exactly this text after the plan was made. Otherwise you get the comments in question and decide. The command line and the MCP server do that by themselves.
+A refusal, for example for missing permissions or an unknown label, arrives as its own error and leaves the key free. For a comment with an unknown outcome, `work.reconcileComment(plan, { idempotencyKey })` looks for it. It counts as sent only when your own account posted exactly this text and it is certain that this happened after the plan was made. For that, prepare the plan with `checkDuplicates`. Otherwise you get the comments in question and decide. The command line and the MCP server do that by themselves.
 
 [All errors](https://work-sdk.vercel.app/docs/reference/errors)
 

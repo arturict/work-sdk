@@ -150,8 +150,8 @@ try {
 ```
 
 - `reconcileComment(change, options?)` reads about the last 100 comments and looks for the text of the plan. It returns one of three results:
-  - `applied`: exactly this text is there, posted by the account of the adapter after the plan was made. The key returns that receipt from then on.
-  - `unknown`: `candidates` has comments with the same text that may be older or from somebody else. The key stays blocked. Azure DevOps, GitHub App installation tokens, and custom adapters without `currentUserId` never get further than this, and neither does a plan that was prepared after the lost attempt.
+  - `applied`: exactly this text is there, posted by the account of the adapter, and certainly after the plan was made. The plan has to be prepared with `checkDuplicates: true`, because only then it says which comments were there before. The key returns that receipt from then on.
+  - `unknown`: `candidates` has comments with the same text that may be older or from somebody else, or that are indented differently. The key stays blocked. This also happens when the clock of your machine is ahead of the provider's. Azure DevOps, GitHub App installation tokens, and custom adapters without `currentUserId` never get further than this, and neither does a plan that was prepared after the lost attempt.
   - `not_found`: no such comment is visible.
 - `releaseUnknown(change, idempotencyKey)` frees the key, so that the next commit sends again. Call it only after somebody looked and found nothing. `change` needs the same target and content as the unknown attempt. A plan prepared again works.
 

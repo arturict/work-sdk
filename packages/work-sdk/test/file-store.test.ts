@@ -261,7 +261,7 @@ describe("files", () => {
 
 describe("with a client", () => {
   const setup = () => {
-    const adapter = memoryWorkAdapter({ items: [workItemFixture({ id: "1", identifier: "MEM-1", title: "First" })] });
+    const adapter = memoryWorkAdapter({ now: () => new Date(), items: [workItemFixture({ id: "1", identifier: "MEM-1", title: "First" })] });
     return { adapter, first: createWorkClient({ adapter, idempotencyStore: open() }), second: createWorkClient({ adapter, idempotencyStore: open() }) };
   };
 

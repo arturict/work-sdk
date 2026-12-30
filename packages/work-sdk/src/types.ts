@@ -306,7 +306,7 @@ export interface ReconcileOptions {
 }
 
 export type ReconcileResult =
-  /** The exact text is on the item, posted by the same account after the plan was made. */
+  /** The exact text is on the item, posted by the same account, and certainly after the plan was made. Needs a plan prepared with `checkDuplicates`. */
   | { status: "applied"; result: CommentCommitResult }
   /** Comments with the same or nearly the same text exist, but they may be older or from somebody else. Nothing was settled. */
   | { status: "unknown"; candidates: WorkComment[] }
