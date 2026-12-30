@@ -26,12 +26,15 @@ const caught = (run: () => void): unknown => {
 };
 
 describe("providerFetch", () => {
-  it("forwards the request untouched and returns the raw response", async () => {
+  it("forwards the request and returns the raw response", async () => {
     const response = jsonResponse({ id: "123" });
     const fetcher = vi.fn<WorkFetch>(async () => response);
     const init = { method: "POST", body: '{"title":"A"}', headers: { authorization: "Bearer test" } };
     await expect(providerFetch(fetcher, "memory", "Memory", "https://example.test/items", init)).resolves.toBe(response);
-    expect(fetcher).toHaveBeenCalledWith("https://example.test/items", init);
+    expect(fetcher).toHaveBeenCalledWith("https://example.test/items", { ...init, redirect: "manual" });
+    const read = { headers: init.headers };
+    await providerFetch(fetcher, "memory", "Memory", "https://example.test/items", read);
+    expect(fetcher).toHaveBeenLastCalledWith("https://example.test/items", read);
   });
 
   it("fails before the network when the signal is already aborted", async () => {

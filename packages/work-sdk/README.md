@@ -1,6 +1,6 @@
 # Work SDK
 
-**If someone edits an issue while an agent is working on it, the agent can overwrite that edit. Work SDK shows every change as a diff first, and refuses to write it when the issue has changed since.**
+**If someone edits an issue while an agent is working on it, the agent can overwrite that edit. Work SDK shows every change as a diff first and checks again right before the write. If the issue has changed since, it writes nothing.**
 
 One TypeScript API, command line, and MCP server for GitHub Issues, GitLab, Linear, Jira Cloud, and Azure DevOps.
 
@@ -65,7 +65,7 @@ claude mcp add work-sdk -- npx -y work-sdk mcp
 codex mcp add work-sdk -- npx -y work-sdk mcp
 ```
 
-The agent gets the tools `list`, `get`, `list_comments`, `prepare_create`, `prepare_update`, `prepare_comment`, and `commit`, as far as the provider and its configuration allow them. Only `commit` writes. It accepts only a prepared plan, and its approval prompt shows the new content. An update is refused when the item changed since the agent last read it. Add `--read-only` to leave out all writes, or `--demo` to try it without an account. [Setup for other hosts](https://work-sdk.vercel.app/docs/guides/mcp)
+The agent gets the tools `list`, `get`, `list_comments`, `prepare_create`, `prepare_update`, `prepare_comment`, and `commit`, as far as the provider and its configuration allow them. Only `commit` writes. It accepts only a prepared plan, and its approval prompt shows what is about to be written, long texts shortened. An update is refused when the check before the write finds that the item changed since the agent last read it. Add `--read-only` to leave out all writes, or `--demo` to try it without an account. [Setup for other hosts](https://work-sdk.vercel.app/docs/guides/mcp)
 
 ## Agent skill
 
@@ -123,7 +123,7 @@ const plan = await work.prepareComment("123", { body: "Deployed to production." 
 await work.commit(plan, { idempotencyKey: "deploy:481:comment" });
 ```
 
-The same key with the same content returns the first receipt instead of posting again. The same key with different content fails.
+As long as the key store remembers the key, the same key with the same content returns the receipt instead of posting again, and the same key with different content fails. The default store forgets everything when the process ends.
 
 Without a key, `work.prepareComment(id, input, { checkDuplicates: true })` reads the newest comments and warns when one has the same text. The command line and the MCP server always check this.
 
@@ -133,7 +133,7 @@ Without a key, `work.prepareComment(id, input, { checkDuplicates: true })` reads
 | `WorkInFlightError` | Another worker is using this key right now. |
 | `WorkAmbiguousCommitError` | The write may have reached the provider. Check before you try again. |
 
-A refusal, for example for missing permissions or an unknown label, arrives as its own error and leaves the key free. For a comment with an unknown outcome, `work.reconcileComment(plan, { idempotencyKey })` looks whether it is there. The command line and the MCP server do that by themselves.
+A refusal, for example for missing permissions or an unknown label, arrives as its own error and leaves the key free. For a comment with an unknown outcome, `work.reconcileComment(plan, { idempotencyKey })` looks for it. It counts as sent only when your own account posted exactly this text after the plan was made. Otherwise you get the comments in question and decide. The command line and the MCP server do that by themselves.
 
 [All errors](https://work-sdk.vercel.app/docs/reference/errors)
 

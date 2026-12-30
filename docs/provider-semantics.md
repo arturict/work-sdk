@@ -10,7 +10,7 @@ GitHub redirects a transferred issue to its new repository. The adapter compares
 
 GitHub returns the comments of an issue oldest first and offers no other order. The adapter asks for the first page, follows the link to the last one, and pages backwards. The page size is part of the cursor.
 
-Added and removed labels are sent as the complete set, calculated from the issue read immediately before the write. A label that someone else changes between that read and the write is lost. GitHub's endpoints for single labels would need one more request per change, and a failure between them would leave the update half done.
+Added and removed labels go to GitHub's endpoints for single labels, so a label that someone else changes at the same time stays. That takes one request for all added labels and one for each removed label, after the request for the other fields. If one of them fails after the first was accepted, a part of the update is applied and the outcome is ambiguous.
 
 GitHub does not document general idempotency for issue mutations. Use a durable `IdempotencyStore` in distributed applications.
 

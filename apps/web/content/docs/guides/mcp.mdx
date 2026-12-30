@@ -51,9 +51,9 @@ Some hosts pass only selected variables to a server. If the provider is reported
 | `prepare_create`, `prepare_update`, `prepare_comment` | No | The diff, a summary, and a `plan_id` |
 | `commit` | Yes | A receipt with the item and the comment |
 
-`commit` takes the `plan_id` and the summary of that plan. The summary contains the new content, shortened after 400 characters per field, and a code that is different for every content. It has to match the plan, so the approval prompt of your host shows what is about to be written. The complete diff is in the answer of the prepare tool.
+`commit` takes the `plan_id` and the summary of that plan. The summary contains the new content, shortened after 400 characters per field, and a code that is different for every content. It has to match the summary of the plan character by character, so the approval prompt of your host shows what is about to be written. The complete diff is in the answer of the prepare tool.
 
-`prepare_comment` returns the status `duplicate` and the existing comment, without a plan, when one of about the last 100 comments has the same text.
+`prepare_comment` returns the status `duplicate` and the existing comment, without a plan, when one of about the last 100 comments has the same text. No tool posts it again on purpose. If you want that, post it yourself, for example with `work-sdk comment --accept-warnings`.
 
 `prepare_update` needs a `get` of the same item first. `prepare_create` is missing when the configuration cannot create items, for example Linear without `LINEAR_TEAM_ID`. Let the host run the other tools freely and ask you before `commit`.
 
@@ -61,14 +61,24 @@ Start the server with `--read-only`, or set `WORK_SDK_READ_ONLY=1`, to offer onl
 
 ## What it prevents [#guarantees]
 
-- Updating an item that changed since the agent last read it is refused before a plan exists. The agent has to read it again first.
+- Updating an item that changed since the agent last read it is refused before a plan exists. The agent has to read it again first. Each connection to the server has its own memory of what was read and prepared.
 - A plan fails if the item changed after it was prepared. For GitHub, GitLab, Linear, and Jira this is a check directly before the write, so a very small window remains; Azure DevOps updates are atomic.
-- A comment that is already on the item is not prepared again, no matter who posted it or in which session. Sessions on one machine cannot both post the same text at the same moment; sessions on two machines can.
-- The same comment or new item is sent once within 24 hours, also from another session on this machine. The answer says `already_done`.
-- After a lost response the server looks for the comment and returns it as committed if it is there. Otherwise the outcome is unknown: the server refuses to repeat that comment or new item for 24 hours and tells the agent to ask you.
+- A comment that is among about the last 100 on the item is not prepared again, no matter who posted it or in which session. Sessions on one machine cannot both post the same text at the same moment; sessions on two machines can.
+- The same comment or new item is sent once within 24 hours, also from another session on this machine with the same provider and project. The answer says `already_done`. A changed word makes it a different one.
+- After a lost response the server looks for the comment. It returns it as committed if your own account posted exactly this text after the plan was made. Otherwise the outcome is unknown: the server refuses to repeat that comment or new item for 24 hours and tells the agent to ask you.
 - When the provider refuses a write, the agent gets the reason and can correct it. Nothing is blocked.
 
 Plans live in the server process, so a new session has to prepare again. Receipts are [files on this machine](/docs/reference/cli#retry) without titles, texts, or credentials. If the server cannot write there, it refuses to write to the tracker; set `WORK_SDK_STATE_DIR` to another directory. A shell tool or another MCP server with its own token can still write around these checks.
+
+## After an unknown outcome [#release]
+
+Look at the item yourself. If the write arrived, nothing is left to do. If it did not, there is no tool with which the agent could send it again, on purpose. You can:
+
+- post the comment or create the item yourself, in the tracker or with the [command line](/docs/reference/cli),
+- wait 24 hours, after which the server accepts it again, or
+- let the agent write a different text.
+
+An update has no such block. The agent reads the item again and prepares what is still missing.
 
 ## Teach the agent [#skill]
 

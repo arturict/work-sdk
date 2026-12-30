@@ -26,7 +26,7 @@ Run `npx -y work-sdk doctor`. It lists the variables of each provider, says whic
 | Provider | Variables |
 | --- | --- |
 | GitHub | `GITHUB_REPOSITORY=owner/repo`, `GITHUB_TOKEN` (reading public issues works without it) |
-| GitLab | `GITLAB_PROJECT`, `GITLAB_TOKEN` |
+| GitLab | `GITLAB_PROJECT=group/project`, `GITLAB_TOKEN` |
 | Linear | `LINEAR_API_KEY`, and `LINEAR_TEAM_ID` to create |
 | Jira Cloud | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN`, and `JIRA_PROJECT_KEY` to create |
 | Azure DevOps | `AZURE_DEVOPS_ORGANIZATION`, `AZURE_DEVOPS_PROJECT`, `AZURE_DEVOPS_TOKEN` or `AZURE_DEVOPS_PAT` |
@@ -69,7 +69,7 @@ npx -y work-sdk update 123 --state completed --yes --expect-plan "$PLAN" --json
 | 2 | Wrong usage or configuration | Fix the command, or run `doctor` |
 | 3 | Not confirmed, nothing written | Check the diff, then use `--yes` |
 | 4 | Conflict, nothing written | Follow `error.advice`; usually read the item again, then preview again and check the new diff |
-| 5 | Outcome unknown | Do not retry. A comment was already looked for and not found, so ask the user to look at the item |
+| 5 | Outcome unknown | Do not retry. Ask the user to look at the item, and show them the comments in `error.candidates` if there are any |
 
 ## MCP server
 

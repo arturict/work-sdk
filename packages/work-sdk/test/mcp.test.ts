@@ -7,6 +7,7 @@ import { type Connection, connect, type Env } from "../src/cli/connection.js";
 import { workMcpServer } from "../src/cli/mcp.js";
 import type { WorkAdapter } from "../src/index.js";
 import { type MemoryWorkAdapter, memoryWorkAdapter, type MemoryWorkAdapterOptions, workItemFixture } from "../src/testing.js";
+import { signed } from "./signed.js";
 
 type Json = Record<string, any>;
 const clients: Client[] = [];
@@ -19,8 +20,12 @@ afterEach(async () => {
 });
 
 async function open(connection: Connection, options: { readOnly?: boolean; env?: Env } = {}) {
+  return attach(workMcpServer({ env: { WORK_SDK_STATE_DIR: state, ...options.env } }, connection, { readOnly: options.readOnly ?? false, timeoutMs: 1_000 }));
+}
+
+async function attach(factory: ReturnType<typeof workMcpServer>) {
   const [near, far] = InMemoryTransport.createLinkedPair();
-  await workMcpServer({ env: { WORK_SDK_STATE_DIR: state, ...options.env } }, connection, { readOnly: options.readOnly ?? false, timeoutMs: 1_000 })().connect(far);
+  await factory().connect(far);
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(near);
   clients.push(client);
@@ -149,12 +154,27 @@ describe("prepare and commit", () => {
     const session = await open(connection);
     expect((await session.call("commit", { plan_id: "invented", summary: "x" })).text).toContain("Unknown plan_id");
     const plan = (await session.call("prepare_comment", { id: "1", body: "Hi" })).data;
-    expect((await session.call("commit", { plan_id: plan.plan_id, summary: "Close MEM-1" })).text).toContain("does not belong to this plan");
+    expect((await session.call("commit", { plan_id: plan.plan_id, summary: "Close MEM-1" })).text).toContain("not exactly the one of this plan");
     expect((await session.call("commit", { plan_id: plan.plan_id, summary: plan.summary, acceptWarnings: true })).failed).toBe(true);
     expect(writes(adapter)).toEqual([]);
-    // Quotes are often retyped by a model.
-    const create = (await session.call("prepare_create", { title: "New" })).data;
-    expect((await session.call("commit", { plan_id: create.plan_id, summary: create.summary.replace(/[“”]/g, '"') })).data.status).toBe("committed");
+    const quoted = (await session.call("prepare_comment", { id: "1", body: 'Run "PROD"' })).data;
+    for (const other of ["Run prod", "Run “PROD”"]) {
+      expect((await session.call("commit", { plan_id: quoted.plan_id, summary: quoted.summary.replace('Run "PROD"', other) })).text).toContain("not exactly");
+    }
+    expect(writes(adapter)).toEqual([]);
+    expect((await session.call("commit", { plan_id: quoted.plan_id, summary: quoted.summary })).data.status).toBe("committed");
+  });
+
+  it("does not mix up what two agents on one server have read", async () => {
+    const { adapter, connection } = memory();
+    const factory = workMcpServer({ env: { WORK_SDK_STATE_DIR: state } }, connection, { readOnly: false, timeoutMs: 1_000 });
+    const [first, second] = [await attach(factory), await attach(factory)];
+    await first.call("get", { id: "1" });
+    await adapter.update("1", { description: "By a person" });
+    await second.call("get", { id: "1" });
+    expect((await first.call("prepare_update", { id: "1", description: "Old text" })).data.error.code).toBe("conflict");
+    const plan = (await second.call("prepare_update", { id: "1", description: "New text" })).data;
+    expect((await first.call("commit", { plan_id: plan.plan_id, summary: plan.summary })).text).toContain("Unknown plan_id");
   });
 
   it("fails instead of overwriting a newer edit", async () => {
@@ -228,7 +248,7 @@ describe("prepare and commit", () => {
         throw new Error("socket closed");
       },
     };
-    const session = await open({ ...connection, adapter: lossy });
+    const session = await open({ ...connection, adapter: signed(lossy) });
     const prepare = async () => (await session.call("prepare_comment", { id: "1", body: "Done" })).data;
     const commit = async (plan: Json) => session.call("commit", { plan_id: plan.plan_id, summary: plan.summary });
     const first = (await commit(await prepare())).data;

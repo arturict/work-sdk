@@ -10,7 +10,7 @@ keywords:
 
 ## Why a protocol? [#why]
 
-A direct API call combines intent, provider translation, authorization, and an irreversible effect. If someone edits an issue while an agent is working on it, the agent can overwrite that edit. If an answer gets lost, whatever runs the agent may repeat a write that already arrived. Work SDK separates decision time from mutation time.
+A direct API call combines intent, provider translation, authorization, and an irreversible effect. If someone edits an issue while an agent is working on it, the agent can overwrite that edit. If an answer gets lost, whatever runs the agent may repeat a write that already arrived. Work SDK separates decision time from mutation time and checks again right before the write.
 
 Normalized intent → Prepared plan → Policy / approval → Provider write
 
@@ -61,7 +61,7 @@ Every `WorkError` also carries a stable machine-readable `code` (`WorkErrorCode`
 
 The default memory store atomically coordinates retries of one client. Two clients in the same process share keys only if you pass both the same store. [`FileIdempotencyStore`](/docs/reference/client#file-store) covers several processes on one machine. Serverless and clustered systems must supply a durable store with an atomic claim. Keys should identify the business event and its repository or project, for example `acme/web:deploy-481:comment`, not the attempt. Work SDK binds each key to the normalized provider, action, target, and input.
 
-- **Same key + completed intent** — Return the stored receipt with `replayed: true`.
+- **Same key + completed intent** — Return the receipt with `replayed: true`, as long as the store remembers the key. A store that keeps only ids reads the item again, so the receipt shows it as it is now.
 - **Same key + active intent** — Fail with `WorkInFlightError`; do not start a second write.
 - **Uncertain provider outcome** — Fail with `WorkAmbiguousCommitError` and require [reconciliation](/docs/reference/client#reconcile).
 - **Certain refusal** — Fail with the error of the provider and release the key.

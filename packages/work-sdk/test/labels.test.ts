@@ -20,8 +20,11 @@ const providers: Record<string, () => { adapter: WorkAdapter; bodies: unknown[] 
   github: () => {
     const bodies: unknown[] = [];
     let labels = ["Bug", "Web"];
-    const fetch: WorkFetch = async (_url, init) => {
-      if (init?.method === "PATCH") { const body = JSON.parse(String(init.body)); bodies.push(body); labels = body.labels ?? labels; }
+    const fetch: WorkFetch = async (url, init) => {
+      const target = decodeURIComponent(String(url).split("/issues/1")[1] ?? "");
+      if (init?.method) bodies.push(`${init.method} ${target}${init.body ? ` ${init.body}` : ""}`);
+      if (init?.method === "POST") labels = [...labels, ...JSON.parse(String(init.body)).labels];
+      if (init?.method === "DELETE") labels = labels.filter((name) => target !== `/labels/${name}`);
       return reply({ number: 1, title: "One", state: "open", labels: labels.map((name) => ({ name })), ...dates });
     };
     return { bodies, adapter: githubWorkAdapter({ owner: "acme", repo: "web", fetch }) };
@@ -93,7 +96,7 @@ const providers: Record<string, () => { adapter: WorkAdapter; bodies: unknown[] 
 };
 
 const sent: Record<string, unknown> = {
-  github: { labels: ["Web", "Next"] },
+  github: ["POST /labels {\"labels\":[\"Next\"]}", "DELETE /labels/Bug"],
   gitlab: { add_labels: "Next", remove_labels: "Bug" },
   linear: { addedLabelIds: ["label-Next"], removedLabelIds: ["label-Bug"] },
   jira: { update: { labels: [{ add: "Next" }, { remove: "Bug" }] } },
@@ -108,8 +111,11 @@ describe.each(Object.entries(providers))("%s", (provider, connect) => {
     expect(plan.changes).toEqual([{ field: "labels", before: ["Bug", "Web"], after: ["Web", "Next"] }]);
     const receipt = await work.commit(plan);
     expect(names(receipt.item?.labels)?.sort()).toEqual(["Next", "Web"]);
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0]).toMatchObject(sent[provider] as object);
+    if (provider === "github") expect(bodies).toEqual(sent.github);
+    else {
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatchObject(sent[provider] as object);
+    }
   });
 
   it("writes nothing when the labels already fit", async () => {
@@ -134,6 +140,49 @@ describe.each(Object.entries(providers))("%s", (provider, connect) => {
     await expect(adapter.update("1", { labels: ["a"], addLabels: ["b"] })).rejects.toBeInstanceOf(WorkValidationError);
     await expect(adapter.update("1", { addLabels: ["a"], removeLabels: ["a"] })).rejects.toBeInstanceOf(WorkValidationError);
     expect(bodies).toEqual([]);
+  });
+});
+
+describe("GitHub", () => {
+  /** Somebody else changes the labels directly before each write, and single writes can be refused. */
+  const busy = (labels: string[], options: { before?: () => void; refuse?: string } = {}) => {
+    const writes: string[] = [];
+    const fetch: WorkFetch = async (url, init) => {
+      const target = decodeURIComponent(String(url).split("/issues/1")[1] ?? "");
+      if (init?.method) {
+        writes.push(`${init.method} ${target}`);
+        options.before?.();
+        if (options.refuse === init.method) return reply({ message: "no" }, 403);
+        if (init.method === "POST") labels.push(...JSON.parse(String(init.body)).labels);
+        if (init.method === "DELETE") {
+          const at = labels.indexOf(target.slice("/labels/".length));
+          if (at < 0) return reply({ message: "Label does not exist" }, 404);
+          labels.splice(at, 1);
+        }
+      }
+      return reply({ number: 1, title: "One", state: "open", labels: labels.map((name) => ({ name })), ...dates });
+    };
+    return { writes, labels, work: createWorkClient({ adapter: githubWorkAdapter({ owner: "acme", repo: "web", fetch }) }) };
+  };
+
+  it.each([{ addLabels: ["Next"] }, { removeLabels: ["needs review/ui"] }])("keeps a label that somebody else sets at the same moment: %j", async (input) => {
+    const labels = ["Bug", "needs review/ui"];
+    const { work } = busy(labels, { before: () => { if (!labels.includes("human")) labels.push("human"); } });
+    await work.commit(await work.prepareUpdate("1", input));
+    expect(labels).toEqual(input.addLabels ? ["Bug", "needs review/ui", "human", "Next"] : ["Bug", "human"]);
+  });
+
+  it("accepts that somebody else removed the label first", async () => {
+    const labels = ["Bug"];
+    const { work } = busy(labels, { before: () => { labels.length = 0; } });
+    expect((await work.commit(await work.prepareUpdate("1", { removeLabels: ["Bug"] }))).item.labels).toEqual([]);
+  });
+
+  it("reports an unknown outcome when only a part was applied", async () => {
+    const refused = busy(["Bug"], { refuse: "POST" });
+    await expect(refused.work.commit(await refused.work.prepareUpdate("1", { addLabels: ["Next"] }))).rejects.toMatchObject({ code: "authorization", notApplied: true });
+    const partly = busy(["Bug"], { refuse: "DELETE" });
+    await expect(partly.work.commit(await partly.work.prepareUpdate("1", { addLabels: ["Next"], removeLabels: ["Bug"] }))).rejects.toMatchObject({ code: "ambiguous", cause: { code: "authorization" } });
   });
 });
 
