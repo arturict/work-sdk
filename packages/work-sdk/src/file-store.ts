@@ -1,10 +1,15 @@
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { WorkValidationError } from "./errors.js";
 import { assertNonEmpty, changeId, fingerprint } from "./internal.js";
 import type { CommitReference, CommitResult, IdempotencyAcquireResult, IdempotencyStore } from "./types.js";
 
+/** Everything lives in a directory of its own, because the chosen one may hold other files. The number is that of the format. */
+const ROOT = "idempotency-v1";
+/** Shows that the store made that directory itself. Without it, nothing in there is ever deleted. */
+const MARKER = "work-sdk-idempotency";
+const RECORD = /^[0-9a-f]{64}\.\d+\.(claim|unknown|settled|cleared)(\.[0-9a-f-]{36}\.tmp)?$/;
 /** Records live in directories that cover this much time each. Only whole directories are deleted. */
 const PERIOD_MS = 30 * 24 * 60 * 60 * 1_000;
 /** A claim older than this belongs to a process that hangs or died where nobody can see it. */
@@ -16,7 +21,7 @@ export interface FileIdempotencyStoreOptions {
    * scope is a different key.
    */
   scope: string;
-  /** Must be on a local disk. Defaults to {@link defaultStateDirectory}. */
+  /** Must be on a local disk. The store works in a subdirectory of its own. Defaults to {@link defaultStateDirectory}. */
   directory?: string;
   /** How long a key is remembered, from one minute to 30 days. Defaults to 30 days. */
   expiresAfterMs?: number;
@@ -37,7 +42,7 @@ interface Position {
   round: number;
 }
 
-type Found = Position & { claim: Claim | undefined; state: "in-flight" | "ambiguous" | Settled };
+type Found = Position & { claim: Claim | undefined; state: "in-flight" | "ambiguous" | Settled; isDamaged?: boolean };
 
 /** `WORK_SDK_STATE_DIR`, or the place where the operating system keeps the state of applications. */
 export function defaultStateDirectory(env: Readonly<Record<string, string | undefined>> = process.env, platform: NodeJS.Platform = process.platform): string {
@@ -58,6 +63,8 @@ function isMissing(error: unknown): boolean {
 function readJson<T>(path: string): T | "missing" | "unreadable" {
   let text: string;
   try {
+    // A link without a target would look like a missing file here, but like an existing one to whoever creates it.
+    if (!lstatSync(path).isFile()) return "unreadable";
     text = readFileSync(path, "utf8");
   } catch (error) {
     if (isMissing(error)) return "missing";
@@ -91,10 +98,14 @@ function ownerIsGone(claim: Claim): boolean {
  *
  * The files contain hashes of the key and of the content, the id of the item, and the id, time, and link of a
  * comment. They contain no titles, texts, or credentials.
+ *
+ * Expiry and the detection of dead processes use the clock of the machine. If it jumps forward by weeks, keys are
+ * forgotten early. An operation that runs longer than `expiresAfterMs` loses its claim, and another one can start.
  */
 export class FileIdempotencyStore implements IdempotencyStore {
   readonly #scope: string;
   readonly #directory: string;
+  readonly #root: string;
   readonly #expiresAfterMs: number;
   #purged = false;
 
@@ -106,6 +117,7 @@ export class FileIdempotencyStore implements IdempotencyStore {
     }
     this.#scope = options.scope;
     this.#directory = options.directory ?? defaultStateDirectory();
+    this.#root = join(this.#directory, ROOT);
     this.#expiresAfterMs = expiresAfterMs;
   }
 
@@ -133,15 +145,18 @@ export class FileIdempotencyStore implements IdempotencyStore {
     else this.#create(this.#path(name, position, "unknown"), {});
   }
 
+  /** Also releases a damaged record, for which nobody can say any more which content it belongs to. */
   resolve(key: string, intentFingerprint: string, result?: CommitResult): boolean {
     const name = this.#name(key);
     const { found } = this.#search(name, this.#period());
+    if (found?.state === "ambiguous" && found.isDamaged && !result) return this.#create(this.#path(name, found, "cleared"), {});
     if (found?.state !== "ambiguous" || found.claim?.intent !== intentFingerprint) return false;
     return this.#settle(name, found, result ? { state: "completed", reference: referenceTo(result) } : { state: "released" });
   }
 
   #acquire(name: string, intent: string): IdempotencyAcquireResult {
     const period = this.#period();
+    this.#prepareRoot();
     this.#purge(period);
     for (;;) {
       const { found, round } = this.#search(name, period);
@@ -149,7 +164,7 @@ export class FileIdempotencyStore implements IdempotencyStore {
       const position = { period, round };
       const lease = `${position.period}.${position.round}.${changeId()}`;
       const claim: Claim = { lease, intent, claimedAt: Date.now(), pid: process.pid, host: hostname() };
-      mkdirSync(join(this.#directory, String(period)), { recursive: true, mode: 0o700 });
+      mkdirSync(join(this.#root, String(period)), { recursive: true, mode: 0o700 });
       // Another process was faster. Look again at what it left.
       if (!this.#create(this.#path(name, position, "claim"), claim)) continue;
       // Around the change of a period, another process may have claimed the key in the neighboring directory after it
@@ -170,8 +185,8 @@ export class FileIdempotencyStore implements IdempotencyStore {
     return fingerprint([this.#scope, key]);
   }
 
-  #path(name: string, { period, round }: Position, kind: "claim" | "unknown" | "settled"): string {
-    return join(this.#directory, String(period), `${name}.${round}.${kind}`);
+  #path(name: string, { period, round }: Position, kind: "claim" | "unknown" | "settled" | "cleared"): string {
+    return join(this.#root, String(period), `${name}.${round}.${kind}`);
   }
 
   /**
@@ -201,10 +216,13 @@ export class FileIdempotencyStore implements IdempotencyStore {
     const claim = readJson<Claim>(path);
     if (claim === "missing") return undefined;
     const settled = readJson<Settled>(this.#path(name, position, "settled"));
-    // Half a file exists only on file systems without hard links, while or because a process stopped writing it.
+    // Half a file exists on file systems without hard links, while or because a process stopped writing it, and after a
+    // damage from outside.
     if (claim === "unreadable" || settled === "unreadable") {
-      const isFresh = Date.now() - statSync(path).mtimeMs < LEASE_MS;
-      return { ...position, claim: claim === "unreadable" ? undefined : claim, state: isFresh ? "in-flight" : "ambiguous" };
+      const readable = claim === "unreadable" ? undefined : claim;
+      if (existsSync(this.#path(name, position, "cleared"))) return { ...position, claim: readable, state: { state: "released" } };
+      const isFresh = Date.now() - lstatSync(path).mtimeMs < LEASE_MS;
+      return { ...position, claim: readable, state: isFresh ? "in-flight" : "ambiguous", isDamaged: true };
     }
     if (settled !== "missing") return { ...position, claim, state: settled };
     // Nobody knows what a process did before it died. Only its own client could have told.
@@ -261,15 +279,31 @@ export class FileIdempotencyStore implements IdempotencyStore {
     }
   }
 
-  /** Every record in these directories has expired, and no process creates anything in them anymore. */
+  #prepareRoot(): void {
+    // Returns nothing if the directory exists, so a foreign one never gets the marker.
+    if (mkdirSync(this.#root, { recursive: true, mode: 0o700 }) === undefined) return;
+    writeFileSync(join(this.#root, MARKER), "Work SDK keeps idempotency keys here and deletes its own old records.\n", { mode: 0o600 });
+  }
+
+  /** Deletes the records of periods that nobody searches or writes to any more, and nothing else. */
   #purge(period: number): void {
     if (this.#purged) return;
     this.#purged = true;
+    const old: string[] = [];
     try {
-      for (const entry of readdirSync(this.#directory)) {
-        if (/^\d+$/.test(entry) && Number(entry) < period - 1) rmSync(join(this.#directory, entry), { recursive: true, force: true });
+      if (!lstatSync(join(this.#root, MARKER)).isFile()) return;
+      for (const entry of readdirSync(this.#root, { withFileTypes: true })) {
+        if (entry.isDirectory() && /^\d+$/.test(entry.name) && Number(entry.name) < period - 1) old.push(join(this.#root, entry.name));
       }
-    } catch { /* The directory does not exist yet, or another process is cleaning up as well. */ }
+    } catch { /* No marker: this directory is not ours. */ }
+    for (const directory of old) {
+      try {
+        for (const name of readdirSync(directory)) {
+          if (RECORD.test(name)) rmSync(join(directory, name), { force: true });
+        }
+        rmdirSync(directory);
+      } catch { /* A foreign file is in there, or another process is cleaning up as well. */ }
+    }
   }
 }
 

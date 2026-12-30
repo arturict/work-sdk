@@ -243,6 +243,11 @@ export interface WorkAdapter {
   addComment(id: string, input: AddCommentInput, options?: { signal?: AbortSignal }): Promise<WorkComment>;
   /** Returns the comments of an item, newest first. */
   listComments?(id: string, input?: ListCommentsInput, options?: { signal?: AbortSignal }): Promise<WorkPage<WorkComment>>;
+  /**
+   * The `WorkUser.id` that new comments get as their author. Without it, or when the credentials may not read it, a
+   * comment that is found after a lost answer is only reported and never taken for the lost one.
+   */
+  currentUserId?(options?: { signal?: AbortSignal }): Promise<string>;
 }
 
 /** What a store has to remember about a finished write if it does not want to keep the content of the item. */
@@ -295,18 +300,16 @@ export interface IdempotencyStore {
 }
 
 export interface ReconcileOptions {
-  /** The key of the unknown attempt. If the comment is found, the key is settled and returns this receipt from then on. */
+  /** The key of the unknown attempt. If the comment has certainly arrived, the key is settled and returns this receipt from then on. */
   idempotencyKey?: string;
-  /**
-   * Also accepts a comment that was already there when this plan was prepared. Set it when the plan is newer than
-   * the unknown attempt, for example after a restart. It cannot tell that attempt from an older identical comment.
-   */
-  includeExisting?: boolean;
   signal?: AbortSignal;
 }
 
 export type ReconcileResult =
+  /** The exact text is on the item, posted by the same account after the plan was made. */
   | { status: "applied"; result: CommentCommitResult }
+  /** Comments with the same or nearly the same text exist, but they may be older or from somebody else. Nothing was settled. */
+  | { status: "unknown"; candidates: WorkComment[] }
   /** The comment is not visible. This is no proof that it will not appear, because a request can still be on its way. */
   | { status: "not_found" };
 

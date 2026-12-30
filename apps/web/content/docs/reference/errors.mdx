@@ -95,7 +95,7 @@ The client keeps a failed write ambiguous unless the error of the adapter has `n
 throw new WorkAuthorizationError("Read-only token", { status: 403, notApplied: true });
 ```
 
-The same applies to a custom `fetch` that repeats failed writes by itself: the bundled adapters see only its last answer. Do not retry `POST`, `PUT`, or `PATCH` there.
+The same applies to a custom `fetch` that repeats failed writes by itself: the bundled adapters see only its last answer. Do not retry `POST`, `PUT`, `PATCH`, or `DELETE` there, and do not follow redirects for them. The bundled adapters ask for `redirect: "manual"` and report a redirected write as unknown.
 
 ## Logging and redaction [#redaction]
 

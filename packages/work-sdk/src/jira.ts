@@ -106,6 +106,7 @@ function jiraRevision(value: JiraIssue): string {
 
 function mapIssue(value: JiraIssue, siteUrl: string | undefined): WorkItem {
   requireFields("jira", "Jira", value, ["key", "fields"]);
+  requireFields("jira", "Jira", value.fields, ["created", "updated"]);
   return {
     id: value.key, identifier: value.key, provider: "jira", kind: jiraKind(value), title: value.fields.summary,
     ...(value.fields.description ? { description: adfText(value.fields.description) } : {}), state: jiraState(value),
@@ -319,6 +320,10 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
         }));
         return mapComment(comment);
       });
+    },
+    async currentUserId(callOptions) {
+      const user = await request<{ accountId: string }>("/rest/api/3/myself", { ...(callOptions?.signal ? { signal: callOptions.signal } : {}) });
+      return requireFields("jira", "Jira", user, ["accountId"]).accountId;
     },
     async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
       throwIfAborted(callOptions?.signal);

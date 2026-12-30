@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,7 @@ import { WorkAmbiguousCommitError, WorkConflictError, WorkInFlightError, WorkVal
 import { defaultStateDirectory, FileIdempotencyStore } from "../src/file-store.js";
 import type { CommitResult, IdempotencyAcquireResult } from "../src/index.js";
 import { memoryWorkAdapter, workItemFixture } from "../src/testing.js";
+import { signed } from "./signed.js";
 
 // Two stores on one directory stand for two processes. scripts/pack-smoke.mjs repeats the race and the crash with real ones.
 
@@ -26,7 +27,9 @@ const receipt = (body = "Secret text"): CommitResult => ({
   action: "comment", replayed: false, committedAt: "2026-01-02T00:00:00.000Z", item: workItemFixture({ id: "7", title: "Secret title", raw: "payload" }),
   comment: { id: "c1", body, createdAt: "2026-01-02T00:00:00.000Z", url: "https://example.com/c1", author: { id: "sam", displayName: "Sam", provider: "memory" }, raw: "payload" },
 });
-const files = () => readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+const files = () => readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name !== "work-sdk-idempotency").map((entry) => join(entry.parentPath, entry.name));
+const root = () => join(directory, "idempotency-v1");
+const periods = () => readdirSync(root()).filter((name) => /^\d+$/.test(name)).sort();
 const at = (time: number) => vi.spyOn(Date, "now").mockReturnValue(time);
 /** A moment well inside a period, so that a test never crosses a boundary by accident. */
 const NOON = 700 * PERIOD + 10 * DAY;
@@ -132,7 +135,24 @@ describe("a crash", () => {
     const real = Date.now();
     at(real + 16 * 60_000);
     expect(store.acquire("k", "intent")).toEqual({ status: "ambiguous" });
+    // Nobody can prove any more what it stood for, but a person can clear it.
+    expect(store.resolve("k", "intent", receipt())).toBe(false);
+    expect(store.resolve("k", "intent")).toBe(true);
     expect(store.resolve("k", "intent")).toBe(false);
+    expect(store.acquire("k", "intent").status).toBe("acquired");
+  });
+
+  it.runIf(process.platform !== "win32")("does not wait forever for a record that is a broken link", () => {
+    open().acquire("k", "intent");
+    const path = files()[0]!;
+    rmSync(path);
+    symlinkSync(join(directory, "missing"), path);
+    expect(open().acquire("k", "intent")).toEqual({ status: "in-flight" });
+    const real = Date.now();
+    at(real + 16 * 60_000);
+    expect(open().acquire("k", "intent")).toEqual({ status: "ambiguous" });
+    expect(open().resolve("k", "intent")).toBe(true);
+    expect(open().acquire("k", "intent").status).toBe("acquired");
   });
 
   it("ignores temporary files", () => {
@@ -162,15 +182,36 @@ describe("time", () => {
     const end = 700 * PERIOD - 1;
     at(end);
     open().complete("k", lease(open().acquire("k", "intent")), receipt());
-    mkdirSync(join(directory, "not ours"));
     at(end + PERIOD);
     expect(open().acquire("k", "intent").status).toBe("recorded");
     at(end + PERIOD + 1);
     expect(open().acquire("k", "intent").status).toBe("acquired");
-    expect(readdirSync(directory).sort()).toEqual(["701", "not ours"]);
+    expect(periods()).toEqual(["701"]);
     at(end + 2 * PERIOD + 1);
     open().acquire("other", "intent");
-    expect(readdirSync(directory).sort()).toEqual(["701", "702", "not ours"]);
+    expect(periods()).toEqual(["701", "702"]);
+  });
+
+  it("deletes only records that it wrote", () => {
+    mkdirSync(join(directory, "42"));
+    writeFileSync(join(directory, "42", "keep"), "data");
+    at(NOON);
+    open().acquire("k", "intent");
+    const [old] = periods();
+    writeFileSync(join(root(), old!, "keep"), "data");
+    at(NOON + 3 * PERIOD);
+    open().acquire("k", "intent");
+    expect(readFileSync(join(directory, "42", "keep"), "utf8")).toBe("data");
+    expect(readdirSync(join(root(), old!))).toEqual(["keep"]);
+  });
+
+  it("deletes nothing in a directory that it did not make", () => {
+    const foreign = join(root(), "42", `${"a".repeat(64)}.0.claim`);
+    mkdirSync(join(root(), "42"), { recursive: true });
+    writeFileSync(foreign, "{}");
+    at(NOON);
+    expect(open().acquire("k", "intent").status).toBe("acquired");
+    expect(existsSync(foreign)).toBe(true);
   });
 
   it("does not give a key to two processes that see different periods", () => {
@@ -253,7 +294,7 @@ describe("with a client", () => {
     const lossy = createWorkClient({ adapter: { ...adapter, addComment: async (id, input) => { await adapter.addComment(id, input); throw new Error("socket closed"); } }, idempotencyStore: open() });
     const plan = await lossy.prepareComment("1", { body: "Hi" }, { checkDuplicates: true });
     await expect(lossy.commit(plan, { idempotencyKey: "k" })).rejects.toBeInstanceOf(WorkAmbiguousCommitError);
-    expect(await second.reconcileComment(plan, { idempotencyKey: "k" })).toMatchObject({ status: "applied" });
+    expect(await createWorkClient({ adapter: signed(adapter), idempotencyStore: open() }).reconcileComment(plan, { idempotencyKey: "k" })).toMatchObject({ status: "applied" });
     expect(await second.commit(plan, { idempotencyKey: "k" })).toMatchObject({ replayed: true, comment: { id: "comment-1" } });
   });
 });

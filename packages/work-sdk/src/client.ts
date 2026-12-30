@@ -165,6 +165,15 @@ async function identicalComments(
   });
 }
 
+/** Installation tokens and narrow scopes may not read their own profile. Then nobody can say whose comment it is. */
+async function ownId(adapter: WorkAdapter, options: { signal?: AbortSignal }): Promise<string | undefined> {
+  try {
+    return await adapter.currentUserId?.(options);
+  } catch {
+    return undefined;
+  }
+}
+
 function duplicateWarning(item: WorkItem, [newest]: readonly WorkComment[]): WorkWarning[] {
   if (!newest) return [];
   const author = newest.author ? ` by ${newest.author.displayName}` : "";
@@ -482,7 +491,9 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
           try {
             await store.complete(storeKey, leaseId, result);
           } catch (cause) {
-            await Promise.resolve(store.abandon(storeKey, leaseId, "ambiguous")).catch(() => {});
+            try {
+              await store.abandon(storeKey, leaseId, "ambiguous");
+            } catch { /* The same store has just failed. An unfinished claim counts as unknown too. */ }
             throw new WorkAmbiguousCommitError("The provider write succeeded, but its durable receipt could not be stored", {
               provider: adapter.provider,
               cause,
@@ -498,17 +509,20 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
 
     async reconcileComment(plan, options = {}) {
       const change = verified(plan);
-      const { idempotencyKey, includeExisting = false, signal } = options;
+      const { idempotencyKey, signal } = options;
       const storeKey = idempotencyKey === undefined ? undefined : storeKeyFor(idempotencyKey);
       if (change.action !== "comment") throw new WorkValidationError("Only comments can be reconciled", { provider: adapter.provider });
       const readOptions = signal ? { signal } : {};
       const known = new Set(change.duplicates?.map((comment) => comment.id));
       // An identical comment can be the last activity on the item. Without the list of known ones, only a later time tells them apart.
       const since = Date.parse(change.current.updatedAt) + (change.duplicates ? 0 : 1);
-      const matches = await identicalComments((page) => listComments(change.targetId, page, readOptions), change.input.body);
-      const comment = matches.filter((match) => !known.has(match.id) && Date.parse(match.createdAt) >= since).at(-1)
-        ?? (includeExisting ? matches[0] : undefined);
-      if (!comment) return { status: "not_found" };
+      const candidates = await identicalComments((page) => listComments(change.targetId, page, readOptions), change.input.body);
+      if (!candidates.length) return { status: "not_found" };
+      const exact = (body: string): string => body.replace(/\r\n?/g, "\n").trim();
+      const recent = candidates.filter((match) => !known.has(match.id) && Date.parse(match.createdAt) >= since && exact(match.body) === exact(change.input.body));
+      const self = recent.length ? await ownId(adapter, readOptions) : undefined;
+      const comment = self === undefined ? undefined : recent.filter((match) => match.author?.id === self).at(-1);
+      if (!comment) return { status: "unknown", candidates };
       const result: CommentCommitResult = {
         action: "comment",
         item: await getOr(change.current, change.targetId, readOptions),

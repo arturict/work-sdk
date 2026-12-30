@@ -24,12 +24,6 @@ export interface McpOptions {
   timeoutMs: number;
 }
 
-/** Punctuation and spacing differences in an echoed summary do not matter; a different title or item does. */
-function sameSummary(left: string, right: string): boolean {
-  const words = (value: string): string => value.normalize("NFKC").toLowerCase().replace(/[\s"'“”‘’]+/g, " ").trim();
-  return words(left) === words(right);
-}
-
 /**
  * A comment or a new item has no revision that could reveal a repetition, so its content is its key:
  * committing the same one again returns the first receipt, also in another session. An update is already guarded by its revision.
@@ -39,8 +33,8 @@ function idempotencyKey(change: PreparedWorkChange): string {
 }
 
 /**
- * Returns a factory for protocol instances. Plans live outside the instances, so they last as long as the process.
- * Receipts live in files, so that sessions share them.
+ * Returns a factory for protocol instances. Over stdio there is one for the whole connection. Plans and the memory of
+ * what was read belong to an instance, because another agent has not seen them. Receipts live in files and are shared.
  */
 export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, options: McpOptions): () => McpServer {
   const { adapter } = connection;
@@ -52,18 +46,6 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
     }),
   });
   const redact = redactor(io.env);
-  const plans = new Map<string, PreparedWorkChange>();
-  /**
-   * The revision of each item that the agent last read in full. A plan alone only notices edits made after it
-   * was prepared, but a new description is usually based on the text the agent read before that. An item
-   * missing here counts as unread, so forgetting one costs a read and never an edit.
-   */
-  const seen = new Map<string, string>();
-  const remember = (item: Pick<WorkItem, "id" | "revision">): void => {
-    seen.delete(item.id);
-    seen.set(item.id, item.revision);
-    if (seen.size > MAX_READ) seen.delete(seen.keys().next().value!);
-  };
   const readOnlyReason = options.readOnly ? "--read-only is set" : isReadOnly(io.env) ? "WORK_SDK_READ_ONLY is set" : connection.readOnlyReason;
   const call = () => ({ signal: AbortSignal.timeout(options.timeoutMs) });
 
@@ -73,30 +55,6 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
     } catch (error) {
       return { content: [{ type: "text" as const, text: JSON.stringify(redact.value(failure(error).json), null, 2) }], isError: true };
     }
-  };
-
-  const propose = (change: PreparedWorkChange): unknown => {
-    if (leaksCredential(change, redact.value)) throw new WorkValidationError("The new content contains the value of a configured credential. Nothing was prepared.");
-    const shared = {
-      summary: approvalSummary(change, connection.storeScope),
-      diff: renderChange(change),
-      changes: change.changes,
-      ...(change.current?.url ? { url: change.current.url } : {}),
-    };
-    if (change.action === "update" && !change.changes.length) return { status: "unchanged", ...shared, next: "The item already has these values. There is nothing to commit." };
-    if (change.action === "comment" && change.duplicates?.length) {
-      return {
-        status: "duplicate",
-        existing: withoutRaw(change.duplicates),
-        next: "This comment is already on the item, so there is no plan. Tell the user instead of posting it again. If they want another comment, it needs a different text.",
-      };
-    }
-    if (change.warnings.length) {
-      return { status: "rejected", ...shared, warnings: change.warnings, next: "The provider would not apply everything. Prepare again without the fields named in the warnings." };
-    }
-    plans.set(change.id, change);
-    if (plans.size > MAX_PLANS) plans.delete(plans.keys().next().value!);
-    return { status: "prepared", plan_id: change.id, ...shared, next: "Nothing is written yet. Check the diff, then call commit with this plan_id and summary." };
   };
 
   const id = z.string().min(1).describe("Item id or identifier as returned by list, for example 123, acme/web#123, or ENG-123");
@@ -143,6 +101,43 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
   const reads = { readOnlyHint: true, openWorldHint: true };
 
   return () => {
+    const plans = new Map<string, PreparedWorkChange>();
+    /**
+     * The revision of each item that the agent last read in full. A plan alone only notices edits made after it
+     * was prepared, but a new description is usually based on the text the agent read before that. An item
+     * missing here counts as unread, so forgetting one costs a read and never an edit.
+     */
+    const seen = new Map<string, string>();
+    const remember = (item: Pick<WorkItem, "id" | "revision">): void => {
+      seen.delete(item.id);
+      seen.set(item.id, item.revision);
+      if (seen.size > MAX_READ) seen.delete(seen.keys().next().value!);
+    };
+
+    const propose = (change: PreparedWorkChange): unknown => {
+      if (leaksCredential(change, redact.value)) throw new WorkValidationError("The new content contains the value of a configured credential. Nothing was prepared.");
+      const shared = {
+        summary: approvalSummary(change, connection.storeScope),
+        diff: renderChange(change),
+        changes: change.changes,
+        ...(change.current?.url ? { url: change.current.url } : {}),
+      };
+      if (change.action === "update" && !change.changes.length) return { status: "unchanged", ...shared, next: "The item already has these values. There is nothing to commit." };
+      if (change.action === "comment" && change.duplicates?.length) {
+        return {
+          status: "duplicate",
+          existing: withoutRaw(change.duplicates),
+          next: "This comment is already on the item, so there is no plan. Tell the user instead of posting it again. If they want another comment, it needs a different text.",
+        };
+      }
+      if (change.warnings.length) {
+        return { status: "rejected", ...shared, warnings: change.warnings, next: "The provider would not apply everything. Prepare again without the fields named in the warnings." };
+      }
+      plans.set(change.id, change);
+      if (plans.size > MAX_PLANS) plans.delete(plans.keys().next().value!);
+      return { status: "prepared", plan_id: change.id, ...shared, next: "Nothing is written yet. Check the diff, then call commit with this plan_id and summary." };
+    };
+
     const server = new McpServer({ name: "work-sdk", version: VERSION }, {
       instructions: [
         `Work items in ${connection.demo ? "a demo tracker that exists only in memory" : connection.scope}.`,
@@ -241,7 +236,7 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
       const change = plans.get(input.plan_id);
       if (!change) throw new WorkValidationError("Unknown plan_id. Only a plan returned by a prepare tool of this session can be committed.");
       const summary = redact.text(approvalSummary(change, connection.storeScope));
-      if (!sameSummary(input.summary, summary)) throw new WorkValidationError(`The summary does not belong to this plan. The plan is: ${summary}`);
+      if (input.summary !== summary) throw new WorkValidationError(`The summary is not exactly the one of this plan, which is: ${summary}`);
       const { result, recovered } = await commitOrReconcile(client, change, { idempotencyKey: idempotencyKey(change), call });
       // The agent's own write is no surprise to it, unless it had already missed an edit before.
       if (!result.replayed && (change.action === "create" || seen.get(result.item.id) === change.expectedRevision)) remember(result.item);

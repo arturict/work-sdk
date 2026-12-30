@@ -7,7 +7,7 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { afterCreate, httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
-import { assertLabelChanges, fingerprint, pageLimit, sameNames, withAllLabels } from "./internal.js";
+import { assertLabelChanges, fingerprint, labelChanges, pageLimit, sameNames } from "./internal.js";
 import { githubItemState, githubKind } from "./mapping.js";
 import type {
   AddCommentInput,
@@ -112,7 +112,7 @@ function issueRevision(value: GitHubIssue): string {
 }
 
 function mapIssue(value: GitHubIssue, owner: string, repo: string): WorkItem {
-  requireFields("github", "GitHub", value, ["number", "title", "state", "updated_at"]);
+  requireFields("github", "GitHub", value, ["number", "title", "state", "created_at", "updated_at"]);
   return {
     id: String(value.number),
     identifier: `${owner}/${repo}#${value.number}`,
@@ -197,6 +197,12 @@ function verifyApplied(item: WorkItem, input: CreateWorkItemInput | UpdateWorkIt
     const actual = (raw.labels ?? []).map((label) => typeof label === "string" ? label : label.name ?? "").sort();
     const expected = [...input.labels].sort();
     if (!sameNames(actual, expected)) mismatches.push({ field: "labels", expected, actual });
+  }
+  const { addLabels, removeLabels } = input as UpdateWorkItemInput;
+  if (addLabels || removeLabels) {
+    const actual = item.labels.map((label) => label.name);
+    const { add, remove } = labelChanges(actual, input, true);
+    if (add.length || remove.length) mismatches.push({ field: "labels", expected: { addLabels, removeLabels }, actual });
   }
   if (input.assigneeIds !== undefined) {
     const actual = (raw.assignees ?? []).map((assignee) => assignee.login).sort();
@@ -324,23 +330,33 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
         return created;
       });
     },
-    update(id, changes, callOptions) {
+    update(id, input, callOptions) {
       return trackWrites(async (send) => {
         throwIfAborted(callOptions?.signal);
-        rejectUnsupported(changes);
-        assertLabelChanges(changes, true, "github");
+        rejectUnsupported(input);
+        assertLabelChanges(input, true, "github");
         const current = await get(id, callOptions?.signal);
         if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
           throw new WorkConflictError("GitHub issue changed after it was prepared", { provider: "github", details: { expected: callOptions.expectedRevision, actual: current.revision } });
         }
-        const input = withAllLabels(changes, current.labels.map((label) => label.name), true);
         const payload: Record<string, unknown> = {};
         if (input.title !== undefined) payload.title = input.title;
         if (input.description !== undefined) payload.body = input.description;
         if (input.assigneeIds !== undefined) payload.assignees = input.assigneeIds;
         if (input.labels !== undefined) payload.labels = input.labels;
         if (input.state !== undefined) Object.assign(payload, githubState(input.state));
-        if (Object.keys(payload).length) await send(() => request(`${repoPath}/issues/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(payload), ...(callOptions?.signal ? { signal: callOptions.signal } : {}) }));
+        const issuePath = `${repoPath}/issues/${encodeURIComponent(id)}`;
+        const signal = callOptions?.signal ? { signal: callOptions.signal } : {};
+        if (Object.keys(payload).length) await send(() => request(issuePath, { method: "PATCH", body: JSON.stringify(payload), ...signal }));
+        // Single labels have their own endpoints, so a label that somebody else sets at the same moment stays.
+        const { add, remove } = labelChanges(current.labels.map((label) => label.name), input, true);
+        if (add.length) await send(() => request(`${issuePath}/labels`, { method: "POST", body: JSON.stringify({ labels: add }), ...signal }));
+        for (const name of remove) {
+          await send(() => request(`${issuePath}/labels/${encodeURIComponent(name)}`, { method: "DELETE", ...signal })).catch((error: unknown) => {
+            // Somebody else was faster. The issue is read again below, which also reveals a label that is still there.
+            if (!(error instanceof WorkNotFoundError)) throw error;
+          });
+        }
         const updated = await get(id, callOptions?.signal);
         verifyApplied(updated, input);
         return updated;
@@ -355,6 +371,10 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
         }));
         return mapComment(body);
       });
+    },
+    async currentUserId(callOptions) {
+      const { body } = await request<GitHubUser>("/user", { ...(callOptions?.signal ? { signal: callOptions.signal } : {}) });
+      return requireFields("github", "GitHub", body, ["login"]).login;
     },
     /** GitHub sorts comments by age only, so the newest are on the last page and the cursor counts down. */
     async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {

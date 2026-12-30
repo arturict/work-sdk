@@ -115,7 +115,7 @@ export default function HomePage() {
           </div>
           <div className="hero-side">
             <p className="hero-summary">
-              One typed TypeScript SDK for GitHub, GitLab, Linear, Jira, and Azure DevOps. If someone edits an issue while your agent is working on it, the agent can overwrite that edit. Preview the exact change, and let Work SDK refuse it when the issue has changed since.
+              One typed TypeScript SDK for GitHub, GitLab, Linear, Jira, and Azure DevOps. If someone edits an issue while your agent is working on it, the agent can overwrite that edit. Preview the exact change. Work SDK checks again right before the write and writes nothing if the issue has changed since.
             </p>
             <div className="hero-actions">
               <Link className="button primary" href="/docs/getting-started" data-analytics-action="start-building" data-analytics-event="landing-cta" data-analytics-location="hero" data-analytics-target="docs">Start building <ArrowIcon /></Link>

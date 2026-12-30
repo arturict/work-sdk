@@ -80,7 +80,7 @@ function revision(value: LinearIssue): string {
 }
 
 function mapIssue(value: LinearIssue): WorkItem {
-  requireFields("linear", "Linear", value, ["id", "identifier", "title"]);
+  requireFields("linear", "Linear", value, ["id", "identifier", "title", "createdAt", "updatedAt"]);
   return {
     id: value.id, identifier: value.identifier, provider: "linear", kind: mapKind(value), title: value.title,
     ...(value.description == null ? {} : { description: value.description }), state: linearState(value.state),
@@ -159,6 +159,7 @@ const REFUSAL_CODES = new Set([
  */
 function isLinearRefusal(error: WorkError): boolean {
   if (!Array.isArray(error.details) || !error.details.length) return isRefusal(error);
+  if (error.status === 408 || (error.status ?? 0) >= 500) return false;
   return error.details.every((entry: { path?: unknown } | null) =>
     REFUSAL_CODES.has(errorCode(entry)?.toUpperCase() ?? "") && (!Array.isArray(entry?.path) || entry.path.length <= 1));
 }
@@ -345,6 +346,10 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
         if (!data.commentCreate.success || !data.commentCreate.comment) throw new WorkError("Linear did not create the comment", { code: "provider", provider: "linear" });
         return mapComment(data.commentCreate.comment);
       }, isLinearRefusal);
+    },
+    async currentUserId(callOptions) {
+      const { viewer } = await graphql<{ viewer: { id: string } }>("query WorkSdkViewer { viewer { id } }", {}, callOptions?.signal);
+      return requireFields("linear", "Linear", viewer, ["id"]).id;
     },
     async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
       throwIfAborted(callOptions?.signal);

@@ -193,7 +193,14 @@ async function write(io: CliIo, flags: Flags, connection: Connection, change: Pr
   });
   const diff = renderChange(change);
 
-  if (change.action === "update" && !change.changes.length) return outcome(EXIT.done, "unchanged", `${diff}. Nothing was sent.`);
+  if (change.action === "update" && !change.changes.length) {
+    // The key has to remember this run as well. Otherwise a repetition would undo what somebody changes in between.
+    if (flags.text("idempotency-key") !== undefined && flags.on("yes") && !flags.on("dry-run")) {
+      const { result } = await commit(true);
+      if (result.replayed) return outcome(EXIT.done, "replayed", renderReceipt(result), result);
+    }
+    return outcome(EXIT.done, "unchanged", `${diff}. Nothing was sent.`);
+  }
   const confirmHint = `Nothing was written. To apply it, add --yes${change.warnings.length ? " --accept-warnings" : ""} --expect-plan ${code}`;
   if (flags.on("dry-run")) return outcome(EXIT.done, "preview", `${diff}\n\n${confirmHint}`);
 

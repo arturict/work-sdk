@@ -10,6 +10,7 @@ import { jiraWorkAdapter } from "../src/jira.js";
 import { linearWorkAdapter } from "../src/linear.js";
 import { MemoryIdempotencyStore } from "../src/store.js";
 import { memoryWorkAdapter, workItemFixture } from "../src/testing.js";
+import { signed } from "./signed.js";
 
 const reply = (value: unknown, status = 200) => new Response(value === undefined ? null : JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 const dates = { created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };
@@ -188,7 +189,7 @@ describe("commit", () => {
   describe("reconcile", () => {
     const attempt = async (arrives: boolean, store?: IdempotencyStore) => {
       const { base, adapter } = flaky(new Error("socket closed"), arrives);
-      const work = createWorkClient({ adapter, ...(store ? { idempotencyStore: store } : {}) });
+      const work = createWorkClient({ adapter: signed(adapter), ...(store ? { idempotencyStore: store } : {}) });
       await base.addComment("1", { body: "Hi" });
       const plan = await work.prepareComment("1", { body: "Hi" }, { checkDuplicates: true });
       await expect(work.commit(plan, { idempotencyKey: "k", acceptWarnings: true })).rejects.toBeInstanceOf(WorkAmbiguousCommitError);
@@ -204,7 +205,8 @@ describe("commit", () => {
 
     it("leaves the key blocked when nothing is found, until the caller releases it", async () => {
       const { work, plan, base } = await attempt(false);
-      expect(await work.reconcileComment(plan, { idempotencyKey: "k" })).toEqual({ status: "not_found" });
+      expect(await work.reconcileComment(plan, { idempotencyKey: "k" })).toMatchObject({ status: "unknown", candidates: [{ id: "comment-1" }] });
+      expect(await work.reconcileComment(await work.prepareComment("1", { body: "Never posted" }))).toEqual({ status: "not_found" });
       await expect(work.commit(plan, { idempotencyKey: "k", acceptWarnings: true })).rejects.toMatchObject({ details: { earlierAttempt: true } });
       expect(await work.releaseUnknown(await work.prepareComment("1", { body: "Other" }), "k")).toBe(false);
       expect(await work.releaseUnknown(plan, "k")).toBe(true);
@@ -213,20 +215,20 @@ describe("commit", () => {
       expect(base.comments.get("1")).toHaveLength(2);
     });
 
-    it("accepts a comment that a newer plan already lists only on request", async () => {
+    it("only reports a comment that the plan already lists", async () => {
       const { work } = await attempt(true);
       const later = await work.prepareComment("1", { body: "Hi" }, { checkDuplicates: true });
-      expect((await work.reconcileComment(later)).status).toBe("not_found");
-      expect(await work.reconcileComment(later, { includeExisting: true })).toMatchObject({ status: "applied", result: { comment: { id: "comment-2" } } });
+      expect(await work.reconcileComment(later, { idempotencyKey: "k" })).toMatchObject({ status: "unknown", candidates: [{ id: "comment-2" }, { id: "comment-1" }] });
+      await expect(work.commit(later, { idempotencyKey: "k", acceptWarnings: true })).rejects.toBeInstanceOf(WorkAmbiguousCommitError);
     });
 
     it("needs a later time when the plan does not know the older comments", async () => {
       let now = "2026-01-01T00:00:00.000Z";
       const adapter = memoryWorkAdapter({ now: () => new Date(now), items: [workItemFixture({ id: "1" })] });
-      const work = createWorkClient({ adapter });
+      const work = createWorkClient({ adapter: signed(adapter) });
       await adapter.addComment("1", { body: "Hi" });
       const plan = await work.prepareComment("1", { body: "Hi" });
-      expect((await work.reconcileComment(plan)).status).toBe("not_found");
+      expect((await work.reconcileComment(plan)).status).toBe("unknown");
       now = "2026-01-01T00:00:01.000Z";
       await adapter.addComment("1", { body: "Hi" });
       expect(await work.reconcileComment(plan)).toMatchObject({ status: "applied", result: { comment: { id: "comment-2" } } });

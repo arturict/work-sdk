@@ -77,8 +77,11 @@ record only while it is ambiguous and belongs to the same intent.
 store-specific lease expires. Reuse the same business key.
 
 `WorkAmbiguousCommitError` is not retryable. For a comment,
-`client.reconcileComment(change, { idempotencyKey })` looks for it on the item and
-settles the key when it is there. For creates and updates, look at the provider
+`client.reconcileComment(change, { idempotencyKey })` looks for it on the item. It
+settles the key only when exactly this text was posted by the same account after the
+plan was made. The adapter names its account in `currentUserId`. Without that, and in
+every other case, it returns the comments with the same text as `candidates` and
+changes nothing. For creates and updates, look at the provider
 yourself. When nothing arrived, `client.releaseUnknown(change, idempotencyKey)`
 frees the key.
 
@@ -90,8 +93,10 @@ A failure releases the claim only when the provider certainly applied nothing:
   whose code stands for a refusal;
 - the host could not be found or refused the connection.
 
-Everything else is ambiguous: 408, any 5xx, a lost connection, a timeout, and an
-answer the adapter cannot read. In a multi-step operation, any failure after the
+Everything else is ambiguous: 408, any 5xx, a lost connection, a timeout, a redirect,
+and an answer the adapter cannot read or that has no valid id and time. A status of
+408 or 5xx counts more than an error code in the body. Writes never follow a redirect,
+because `fetch` would turn some of them into reads and send others twice. In a multi-step operation, any failure after the
 first accepted request is ambiguous too, even a refusal, because a part of it was
 applied. If an item was created, the error names it. Adapters report their
 knowledge in `WorkError.notApplied`. A custom adapter that does not set it keeps
@@ -127,8 +132,17 @@ own.
 - A crash leaves a claim without a result. It becomes ambiguous when the process is
   gone, or after 15 minutes if that cannot be checked. It never becomes free by itself
   before it expires.
-- Records sit in one directory for every 30 days. A key is searched in the current and
-  the previous one, and only directories older than that are deleted, as a whole.
+- Everything is in the subdirectory `idempotency-v1`, which a marker file identifies as
+  belonging to the store. Records sit in one directory for every 30 days. A key is
+  searched in the current and the previous one. In older ones the store deletes its own
+  records, once per process and only when it is used. Other files stay.
+- A record that cannot be read counts as ambiguous. `releaseUnknown`, or
+  `--retry-unknown` on the command line, clears it after somebody looked.
 - File systems without hard links use an exclusive create instead. There, a crash in the
   middle of a write can leave half a file, which counts as ambiguous until it expires.
+- The clock of the machine has to be right. If it jumps ahead by more than the expiry,
+  keys are forgotten early, and a jump of 60 days can delete them.
+- A write that takes longer than `expiresAfterMs` loses its claim, and a second process
+  can send as well. Do not set it to less than the longest write can take.
+- If the state directory is a symbolic link, the store follows it.
 - Network file systems are not supported.

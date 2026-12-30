@@ -28,13 +28,13 @@ export interface Connection {
   readOnlyReason?: string;
 }
 
-/** Hosts ignore case, and a trailing slash or an explicit default is the same server. */
+/** Only the host ignores case. A trailing slash or an explicit default port is the same server. */
 function endpoint(url: string): string {
   try {
-    const { host, pathname } = new URL(url);
-    return `${host}${pathname.replace(/\/+$/, "")}`;
+    const { protocol, host, pathname } = new URL(url);
+    return `${protocol}//${host}${pathname.replace(/\/+$/, "")}`;
   } catch {
-    return url.trim().toLowerCase().replace(/\/+$/, "");
+    return url;
   }
 }
 
@@ -101,7 +101,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
       return {
         adapter: github({ ...target, ...(token ? { token } : {}), ...(apiBaseUrl ? { apiBaseUrl } : {}), ...(fetch ? { fetch } : {}) }),
         scope: `github:${target.owner}/${target.repo}`,
-        storeScope: `github:${endpoint(apiBaseUrl ?? "https://api.github.com")}:${target.owner}/${target.repo}`.toLowerCase(),
+        storeScope: `github:${endpoint(apiBaseUrl ?? "https://api.github.com")}:${`${target.owner}/${target.repo}`.toLowerCase()}`,
         ...(token ? {} : { readOnlyReason: "GITHUB_TOKEN is not set, so only public issues can be read" }),
       };
     },
@@ -110,7 +110,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
     provider: "gitlab",
     label: "GitLab",
     variables: [
-      { name: "GITLAB_PROJECT", note: "group/project or numeric project ID" },
+      { name: "GITLAB_PROJECT", note: "group/project, not the numeric project ID" },
       { name: "GITLAB_TOKEN", note: "personal, project, or group access token", secret: true },
       { name: "GITLAB_OAUTH_TOKEN", note: "instead of GITLAB_TOKEN", secret: true },
       { name: "GITLAB_API_BASE_URL", note: "optional, for GitLab Self-Managed (…/api/v4)" },
@@ -121,6 +121,8 @@ export const PROVIDERS: readonly ProviderSpec[] = [
     ]),
     connect(env, fetch) {
       const project = read(env, "GITLAB_PROJECT")!;
+      // Items are named by path. With a number, neither a foreign identifier nor a key used under the path is recognized.
+      if (!project.includes("/")) throw new ConfigError("GITLAB_PROJECT must be the path of the project, such as group/project, not its numeric ID");
       const token = read(env, "GITLAB_TOKEN");
       const apiBaseUrl = read(env, "GITLAB_API_BASE_URL");
       return {
@@ -131,7 +133,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
           ...(fetch ? { fetch } : {}),
         }),
         scope: `gitlab:${project}`,
-        storeScope: `gitlab:${endpoint(apiBaseUrl ?? "https://gitlab.com/api/v4")}:${project}`.toLowerCase(),
+        storeScope: `gitlab:${endpoint(apiBaseUrl ?? "https://gitlab.com/api/v4")}:${project.toLowerCase()}`,
       };
     },
   },
@@ -193,7 +195,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
         }),
         ...(projectKey ? { defaultProject: projectKey } : {}),
         // Issue keys are unique on a site, and a new issue names its project, so the project key is left out.
-        storeScope: `jira:${endpoint(baseUrl)}`.toLowerCase(),
+        storeScope: `jira:${endpoint(baseUrl)}`,
         scope: `jira:${baseUrl.replace(/^https?:\/\/(?:[^/@]*@)?/, "").replace(/\/$/, "")}${projectKey ? `/${projectKey}` : ""}`,
       };
     },
@@ -270,9 +272,7 @@ export function itemId(connection: Connection, input: string): string {
   const [, container, number] = match;
   const expected = connection.scope.slice(connection.scope.indexOf(":") + 1);
   const accepted = connection.adapter.provider === "azure-devops" ? [expected, expected.split("/").at(-1)!] : [expected];
-  // A numeric GitLab project ID cannot be compared with the path in an identifier.
-  const comparable = !/^\d+$/.test(expected);
-  if (container && comparable && !accepted.some((name) => name.toLowerCase() === container.toLowerCase())) {
+  if (container && !accepted.some((name) => name.toLowerCase() === container.toLowerCase())) {
     throw new WorkValidationError(`${input} is outside the configured ${expected}`, { provider: connection.adapter.provider });
   }
   return number!;

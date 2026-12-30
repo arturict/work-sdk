@@ -41,9 +41,9 @@ const work = createWorkClient({
 
 - `scope` names the tracker and repository or project. The same key in another scope is a different key.
 - `directory` defaults to the [state directory of the system](/docs/reference/cli#retry) or `WORK_SDK_STATE_DIR`. It has to be on a local disk, because network file systems do not all guarantee an atomic claim.
-- `expiresAfterMs` is the time a key is remembered, at most and by default 30 days. After that the same key writes again, also when its outcome was unknown. The files are deleted within 60 days.
+- `expiresAfterMs` is the time a key is remembered, at most and by default 30 days. After that the same key writes again, also when its outcome was unknown. Old files are deleted when a later process uses the store for the first time, so they stay where nothing uses it any more.
 
-It stores hashes and ids, but no titles, texts, or credentials. A replayed receipt therefore contains the item as it is now, and `commit` needs to read it. If a process dies during a write, its key becomes ambiguous: at once for other processes on the same machine, and after 15 minutes in every case.
+It stores hashes and ids, but no titles, texts, or credentials. A replayed receipt therefore contains the item as it is now, and `commit` needs to read it. If a process dies during a write, its key becomes ambiguous: at once for other processes on the same machine, and after 15 minutes in every case. [How it works and where its limits are](https://github.com/arturict/work-sdk/blob/main/docs/idempotency.md#the-file-store)
 
 The client adds only the provider name to a key. Use one `MemoryIdempotencyStore` per repository or project, or put its name into the key.
 
@@ -101,7 +101,7 @@ A comment with the same text adds a `possible_duplicate` warning, so `commit` ne
 const change = await work.prepareUpdate("123", { addLabels: ["ready"], removeLabels: ["triage"] });
 ```
 
-`labels` replaces the complete set. `addLabels` and `removeLabels` change single labels and leave the others alone; `changes` still shows the complete set before and after. A label that is already there, or already gone, is skipped. Combining them with `labels`, or adding and removing the same label, is a `WorkValidationError`. Upper and lower case count only where the provider distinguishes them, which GitLab and Jira do.
+`labels` replaces the complete set. `addLabels` and `removeLabels` change single labels and leave the others alone; `changes` still shows the complete set before and after. A label that is already there, or already gone, is skipped. Combining them with `labels`, or adding and removing the same label, is a `WorkValidationError`. Upper and lower case count only where the provider distinguishes them, which GitLab and Jira do. GitHub changes single labels with one request each. If a later one fails, a part of the change is on the item and the outcome is unknown.
 
 Fields set to `undefined` are treated as absent: they never appear in `input` or `changes`, and an update that contains only undefined fields is rejected with `WorkValidationError`.
 
@@ -145,13 +145,15 @@ try {
   if (!(error instanceof WorkAmbiguousCommitError) || change.action !== "comment") throw error;
   const outcome = await work.reconcileComment(change, { idempotencyKey });
   if (outcome.status === "applied") return outcome.result;
-  throw error; // not visible: let a person look
+  throw error; // not found, or not certain: let a person look
 }
 ```
 
-- `reconcileComment(change, options?)` reads about the last 100 comments and looks for the text of the plan. Comments that the plan already listed in `duplicates` do not count; without `checkDuplicates`, only comments newer than the item in the plan count. If it finds the comment, the key returns that receipt from then on.
-- Pass `includeExisting: true` when the plan was prepared after the unknown attempt, for example after a restart. That attempt's comment is then already part of `duplicates`.
-- `releaseUnknown(change, idempotencyKey)` frees the key, so that the next commit sends again. Call it only after somebody looked and found nothing.
+- `reconcileComment(change, options?)` reads about the last 100 comments and looks for the text of the plan. It returns one of three results:
+  - `applied`: exactly this text is there, posted by the account of the adapter after the plan was made. The key returns that receipt from then on.
+  - `unknown`: `candidates` has comments with the same text that may be older or from somebody else. The key stays blocked. Azure DevOps, GitHub App installation tokens, and custom adapters without `currentUserId` never get further than this, and neither does a plan that was prepared after the lost attempt.
+  - `not_found`: no such comment is visible.
+- `releaseUnknown(change, idempotencyKey)` frees the key, so that the next commit sends again. Call it only after somebody looked and found nothing. `change` needs the same target and content as the unknown attempt. A plan prepared again works.
 
 `not_found` is no proof. A request can still be on its way, and another person can post the same text. For creates and updates there is no automatic search, because a title is not unique and a field can have been changed by somebody else.
 

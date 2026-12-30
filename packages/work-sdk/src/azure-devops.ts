@@ -4,7 +4,6 @@ import {
   WorkAuthenticationError,
   WorkAuthorizationError,
   WorkConflictError,
-  WorkError,
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
@@ -172,6 +171,9 @@ function mapWorkItem(
   }
   const description = field<string>(item, "System.Description");
   const parent = parentId(item);
+  const createdAt = field<string>(item, "System.CreatedDate") ?? new Date(0).toISOString();
+  const updatedAt = field<string>(item, "System.ChangedDate") ?? new Date(0).toISOString();
+  requireFields("azure-devops", "Azure DevOps", { createdAt, updatedAt }, ["createdAt", "updatedAt"]);
   const htmlUrl = item._links?.html?.href ?? serverItemUrl(item) ?? `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_workitems/edit/${item.id}`;
   return {
     id: String(item.id),
@@ -189,17 +191,16 @@ function mapWorkItem(
     assignees: assignedTo ? [identity(assignedTo)] : [],
     labels: azureTags(field(item, "System.Tags")),
     ...(parent ? { parentId: parent } : {}),
-    createdAt: field<string>(item, "System.CreatedDate") ?? new Date(0).toISOString(),
-    updatedAt: field<string>(item, "System.ChangedDate") ?? new Date(0).toISOString(),
+    createdAt,
+    updatedAt,
     revision: String(item.rev),
     raw: item,
   };
 }
 
 function mapComment(value: AzureComment): WorkComment {
-  requireFields("azure-devops", "Azure DevOps", value, ["createdDate"]);
   const id = value.id ?? value.commentId;
-  if (id === undefined) throw new WorkError("Azure DevOps answered without a comment id", { code: "provider", provider: "azure-devops", details: value });
+  requireFields("azure-devops", "Azure DevOps", { id, createdDate: value.createdDate }, ["id", "createdDate"]);
   return {
     id: String(id),
     body: value.text,

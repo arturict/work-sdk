@@ -19,15 +19,17 @@ npx work-sdk update DEMO-1 --state completed --demo
 
 ## Configure a provider [#configure]
 
-The command reads environment variables and nothing else. `npx work-sdk doctor` lists them, shows which ones are set, names the configured repository or project, and checks the credentials with one read (two for Jira). It never prints a credential.
+The command reads environment variables and nothing else. `npx work-sdk doctor` lists them, shows which ones are set, names the configured repository or project, and checks the credentials by listing one item. For Azure DevOps that can take two requests. For Jira it also reads your own profile, and a token that may not do that still passes. It never prints a credential.
 
 | Provider | Required | Optional |
 | --- | --- | --- |
 | GitHub Issues | `GITHUB_REPOSITORY` (`owner/repo`) | `GITHUB_TOKEN` or `GH_TOKEN`, `GITHUB_API_URL` |
-| GitLab | `GITLAB_PROJECT`, `GITLAB_TOKEN` or `GITLAB_OAUTH_TOKEN` | `GITLAB_API_BASE_URL` |
+| GitLab | `GITLAB_PROJECT` (path such as `group/project`), `GITLAB_TOKEN` or `GITLAB_OAUTH_TOKEN` | `GITLAB_API_BASE_URL` |
 | Linear | `LINEAR_API_KEY` or `LINEAR_ACCESS_TOKEN` | `LINEAR_TEAM_ID` (required to create) |
 | Jira Cloud | `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, or `JIRA_ACCESS_TOKEN` | `JIRA_PROJECT_KEY` (required to create), `JIRA_SITE_URL` |
 | Azure DevOps | `AZURE_DEVOPS_ORGANIZATION`, `AZURE_DEVOPS_PROJECT`, `AZURE_DEVOPS_TOKEN` or `AZURE_DEVOPS_PAT` | |
+
+`GITLAB_PROJECT` takes the path and not the numeric id. The path is part of every idempotency key, and two names for one project would be two keys.
 
 Without `GITHUB_TOKEN`, public GitHub issues can be read but not changed. If more than one provider is configured, choose one with `--provider` or `WORK_SDK_PROVIDER`. `WORK_SDK_READ_ONLY=1` disables every write.
 
@@ -64,7 +66,7 @@ A write is refused when its content contains the value of a configured credentia
 
 ## Retry safely [#retry]
 
-`--idempotency-key` stores a receipt on this machine for 30 days. A later run with the same key and the same content reads the item again, returns the receipt, and sends nothing. Two runs at the same moment cannot both send. The key does not protect runs on different machines; use the library with a shared [idempotency store](/docs/concepts/safe-writes) for that.
+`--idempotency-key` stores a receipt on this machine for 30 days. A later run with the same key and the same content reads the item again, returns the receipt, and sends nothing. That is also true for an update that had nothing to change: the key is used, and a later run does not undo what somebody changed in the meantime. Two runs at the same moment cannot both send. The key does not protect runs on different machines; use the library with a shared [idempotency store](/docs/concepts/safe-writes) for that.
 
 | System | Location |
 | --- | --- |
@@ -74,7 +76,14 @@ A write is refused when its content contains the value of a configured credentia
 
 `WORK_SDK_STATE_DIR` replaces the location. The files contain hashes of the key and the content, the id of the item, and the id, time, and link of a comment. They contain no titles, texts, or credentials.
 
-If the answer of the provider gets lost, the command looks for the comment on the item. When it is there, the run succeeds and the JSON output has `"recovered": true`. Otherwise, and always for `create` and `update`, it ends with exit code 5, and the key blocks further attempts. Look at the item. If nothing arrived, run the same command again with `--retry-unknown`.
+If the answer of the provider gets lost, the command looks for the comment on the item. When your own account posted exactly this text after the plan was made, the run succeeds and the JSON output has `"recovered": true`. In every other case, and always for `create` and `update`, it ends with exit code 5, and the key blocks further attempts. If a comment with the same text is there but may be older or from somebody else, the error lists it under `candidates`. This is always so for Azure DevOps, for tokens that may not read their own account, and for a later run with the same key.
+
+### Release a blocked key [#release]
+
+A person has to look at the item first. Then:
+
+- **The write arrived.** Nothing is left to do. Leave the key as it is, so that no later run sends again.
+- **The write did not arrive.** Run the same command with the same key and the same content again and add `--retry-unknown`. It releases the key and sends once more.
 
 When the provider refuses a write, for example because of missing permissions, nothing was written and the key stays free.
 
@@ -83,7 +92,7 @@ When the provider refuses a write, for example because of missing permissions, n
 | Code | Meaning |
 | --- | --- |
 | 0 | Done |
-| 1 | The provider refused or the network failed, nothing written |
+| 1 | The provider refused, the item was not found, or the connection failed. Nothing written |
 | 2 | Wrong usage or configuration |
 | 3 | Not confirmed, nothing written |
 | 4 | Conflict, nothing written |

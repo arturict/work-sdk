@@ -121,7 +121,7 @@ function label(value: string | GitLabLabel) {
 }
 
 function mapIssue(value: GitLabIssue, project: string): WorkItem {
-  requireFields("gitlab", "GitLab", value, ["iid", "title", "state"]);
+  requireFields("gitlab", "GitLab", value, ["iid", "title", "state", "created_at", "updated_at"]);
   return {
     id: String(value.iid),
     identifier: value.references?.full ?? `${project}#${value.iid}`,
@@ -219,12 +219,13 @@ function assigneeIds(values: string[] | undefined, multiple: boolean): number[] 
 
 /**
  * GitLab runs commands such as "/close" from new notes and descriptions, which would be a second change that
- * nobody approved. Lines in code blocks count as well, because only GitLab's own parser knows for certain.
+ * nobody approved. The commands differ by version and edition, and only GitLab's own parser knows what it runs, so
+ * every line that looks like one counts, also in code blocks.
  */
 function rejectQuickActions(text: string, field: string): void {
   const command = /^[^\S\n]*(\/[a-z][a-z_]*)(?=\s|$)/im.exec(text)?.[1];
   if (command === undefined) return;
-  throw new WorkValidationError(`GitLab would run "${command}" at the start of a line as a quick action; put other text or a backtick before it`, {
+  throw new WorkValidationError(`A line starts with "${command}", which GitLab may read as a quick action. Put other text or a backtick before it`, {
     provider: "gitlab",
     details: { field, command },
   });
@@ -524,6 +525,10 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
       });
     },
 
+    async currentUserId(callOptions) {
+      const { body } = await request<GitLabUser>("/user", { ...(callOptions?.signal ? { signal: callOptions.signal } : {}) });
+      return String(requireFields("gitlab", "GitLab", body, ["id"]).id);
+    },
     async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
       throwIfAborted(callOptions?.signal);
       const params = new URLSearchParams({

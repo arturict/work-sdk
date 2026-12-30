@@ -26,15 +26,19 @@ export async function commitOrReconcile(client: WorkClient, change: PreparedWork
     return await commit();
   } catch (error) {
     if (!(error instanceof WorkAmbiguousCommitError)) throw error;
-    const earlierAttempt = (error.details as { earlierAttempt?: boolean } | undefined)?.earlierAttempt === true;
+    const details = error.details as { earlierAttempt?: boolean } | undefined;
+    let unknown = error;
     if (change.action === "comment") {
-      // This plan is newer than an earlier attempt, so it already lists that comment as a duplicate. Whoever accepted
-      // the duplicate wants another comment and must not get the old one as a receipt.
-      const found = await client.reconcileComment(change, { ...key, includeExisting: earlierAttempt && !acceptWarnings, ...request.call() })
-        .catch(() => undefined);
-      if (found?.status === "applied") return { result: { ...found.result, replayed: earlierAttempt }, recovered: true };
+      const found = await client.reconcileComment(change, { ...key, ...request.call() }).catch(() => undefined);
+      if (found?.status === "applied") return { result: { ...found.result, replayed: details?.earlierAttempt === true }, recovered: true };
+      if (found?.status === "unknown") {
+        unknown = new WorkAmbiguousCommitError(error.message, { provider: change.provider, cause: error.cause, details: { ...details, candidates: found.candidates } });
+      }
     }
-    if (!earlierAttempt || idempotencyKey === undefined || !request.retryUnknown) throw error;
+    if (!details?.earlierAttempt || idempotencyKey === undefined) throw unknown;
+    // An update whose values are all there has nothing left to send, whoever set them.
+    const isDone = change.action === "update" && !change.changes.length;
+    if (!isDone && !request.retryUnknown) throw unknown;
     await client.releaseUnknown(change, idempotencyKey);
     return commit();
   }

@@ -40,15 +40,22 @@ export async function readBody(response: Response): Promise<unknown> {
   }
 }
 
+function isUsable(field: string, value: unknown): boolean {
+  if (field === "fields") return typeof value === "object" && value !== null && !Array.isArray(value);
+  if (/^(created|updated)|(_at|At)$/.test(field)) return typeof value === "string" && !Number.isNaN(Date.parse(value));
+  if (/^(title|body|state)$/.test(field)) return typeof value === "string";
+  return typeof value === "string" ? value !== "" : Number.isFinite(value);
+}
+
 /**
  * Rejects a successful answer that is not the expected record. A proxy or a changed API could otherwise
  * turn into an item or a receipt made of "undefined".
  */
 export function requireFields<T>(provider: WorkProvider, label: string, value: T, fields: ReadonlyArray<keyof T & string>): T {
   const record = value as Record<string, unknown> | null | undefined;
-  const missing = fields.filter((field) => record?.[field] === undefined || record[field] === null);
-  if (missing.length) {
-    throw new WorkError(`${label} answered without ${missing.join(", ")}`, { code: "provider", provider, details: value });
+  const invalid = fields.filter((field) => !isUsable(field, record?.[field]));
+  if (invalid.length) {
+    throw new WorkError(`${label} answered without a valid ${invalid.join(", ")}`, { code: "provider", provider, details: value });
   }
   return value;
 }
@@ -70,7 +77,8 @@ export function retryAfterMs(response: Response): number | undefined {
 }
 
 /**
- * Performs one provider request. Already-aborted signals fail before the
+ * Performs one provider request. Only reads follow redirects: after one, the answer of a write would be the answer
+ * of another request, such as a 404 for the page that a finished POST pointed to. Already-aborted signals fail before the
  * network, transport failures become `network` errors, and WorkErrors thrown
  * by custom fetch implementations pass through unchanged.
  */
@@ -82,12 +90,21 @@ export async function providerFetch(
   init: RequestInit = {},
 ): Promise<Response> {
   throwIfAborted(init.signal);
+  const reads = (init.method ?? "GET") === "GET";
+  let response: Response;
   try {
-    return await fetcher(url, init);
+    response = await fetcher(url, reads ? init : { ...init, redirect: "manual" });
   } catch (cause) {
     if (cause instanceof WorkError) throw cause;
     throw new WorkError(`Network request to ${label} failed`, { code: "network", provider, cause });
   }
+  // Browsers hide the status of a redirect they do not follow.
+  if (!reads && ((response.status >= 300 && response.status < 400) || response.type === "opaqueredirect" || response.redirected)) {
+    throw new WorkError(`${label} redirected a request that is not repeated elsewhere. Check the configured address and project; it may have been renamed`, {
+      code: "provider", provider, details: { redirectStatus: response.status },
+    });
+  }
+  return response;
 }
 
 /** Maps a non-successful HTTP response to the normalized error taxonomy. */

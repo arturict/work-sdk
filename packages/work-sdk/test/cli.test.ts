@@ -51,7 +51,7 @@ function fakeGitHub() {
         throw new TypeError("socket closed");
       }
       if (method === "PATCH") Object.assign(issue, JSON.parse(String(init.body)), { updated_at: "2026-01-02T00:00:00Z" });
-      const comment = { id: 77 + comments.length, body: JSON.parse(String(init.body)).body, created_at: "2026-01-02T00:00:00Z" };
+      const comment = { id: 77 + comments.length, body: JSON.parse(String(init.body)).body, created_at: "2026-01-02T00:00:00Z", user: { login: "bot" } };
       if (url.endsWith("/comments")) comments.push(comment);
       if (control.loseNextWrite) {
         control.loseNextWrite = false;
@@ -61,6 +61,7 @@ function fakeGitHub() {
         return Response.json(comment, { status: 201 });
       }
     }
+    if (url.endsWith("/user")) return Response.json({ login: "bot" });
     if (url.includes("/comments?")) return Response.json(comments);
     return Response.json(url.includes("/issues?") ? [issue] : issue);
   };
@@ -201,7 +202,7 @@ describe("--idempotency-key", () => {
     expect((await run(["comment", "12", "--body", "Once", "--yes", "--retry-unknown"], io)).code).toBe(EXIT.usage);
   });
 
-  it("finds a comment whose response was lost, in the same run and in a later one", async () => {
+  it("finds a comment whose response was lost, but does not guess in a later run", async () => {
     const github = fakeGitHub();
     const io = { env: { ...GITHUB, WORK_SDK_STATE_DIR: state }, fetch: github.fetch };
     const command = ["comment", "12", "--body", "Once", "--yes", "--json", "--idempotency-key", "k"];
@@ -214,9 +215,11 @@ describe("--idempotency-key", () => {
     const late = ["comment", "12", "--body", "Late", "--yes", "--json", "--idempotency-key", "late"];
     github.control.dropNextWrite = true;
     expect((await run(late, io)).code).toBe(EXIT.ambiguous);
-    github.comments.push({ id: 90, body: "Late", created_at: "2026-01-03T00:00:00Z" });
-    expect((await run([...late, "--accept-warnings"], io)).code).toBe(EXIT.ambiguous);
-    expect((await run(late, io)).json()).toMatchObject({ status: "replayed", recovered: true, comment: { id: "90" } });
+    github.comments.push({ id: 90, body: "Late", created_at: "2026-01-03T00:00:00Z", user: { login: "bot" } });
+    const unsure = await run(late, io);
+    expect(unsure.code).toBe(EXIT.ambiguous);
+    expect(unsure.json().error).toMatchObject({ code: "ambiguous", candidates: [{ id: "90", body: "Late" }], advice: expect.stringContaining("already on the item") });
+    expect((await run(late.filter((word) => word !== "--json"), io)).stderr).toContain("bot");
     expect(github.writes).toHaveLength(2);
   });
 
@@ -303,7 +306,7 @@ describe("configuration", () => {
   it("accepts the alternative names", () => {
     expect(connect({ GITHUB_OWNER: "acme", GITHUB_REPO: "web", GH_TOKEN: "x" })).toMatchObject({ scope: "github:acme/web" });
     expect(connect({ GITHUB_OWNER: "acme", GITHUB_REPO: "web", GH_TOKEN: "x" }).readOnlyReason).toBeUndefined();
-    expect(connect({ GITLAB_PROJECT: "1", GITLAB_OAUTH_TOKEN: "x" }).adapter.provider).toBe("gitlab");
+    expect(connect({ GITLAB_PROJECT: "a/b", GITLAB_OAUTH_TOKEN: "x" }).adapter.provider).toBe("gitlab");
     expect(connect({ JIRA_BASE_URL: "https://x.example", JIRA_ACCESS_TOKEN: "x" }).adapter.provider).toBe("jira");
   });
 
