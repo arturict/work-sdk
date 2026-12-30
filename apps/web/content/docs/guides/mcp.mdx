@@ -62,3 +62,11 @@ Start the server with `--read-only`, or set `WORK_SDK_READ_ONLY=1`, to offer onl
 - After a lost response the outcome is unknown. The server refuses to repeat that comment or new item and tells the agent to ask you.
 
 Plans and receipts live in the server process. A new session does not know what an earlier one wrote. A shell tool or another MCP server with its own token can still write around these checks.
+
+## Teach the agent [#skill]
+
+The repository also has a skill in the open [Agent Skills](https://agentskills.io) format. It explains setup, the preview and commit steps, and what to do after a conflict or an unknown outcome:
+
+```bash
+npx skills add arturict/work-sdk
+```
