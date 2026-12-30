@@ -83,6 +83,15 @@ try {
   expectCli(["doctor"], 2, /GITHUB_REPOSITORY/);
   execFileSync(npm, [...npmPrefix, "exec", "--offline", "--", "work-sdk", "list", "--demo"], { cwd: temp, stdio: "pipe" });
   await smokeMcp(bin, clean);
+  // Agents run the documented commands literally. --help parses all flags but executes nothing.
+  for (const document of ["skills/work-sdk/SKILL.md", "apps/web/content/docs/reference/cli.mdx", "apps/web/content/docs/guides/mcp.mdx"]) {
+    const commands = [...readFileSync(resolve(cwd, "../..", document), "utf8").matchAll(/npx (?:-y )?work-sdk ([^\n`]+)/g)];
+    if (!commands.length) throw new Error(`${document} contains no commands`);
+    for (const [, line] of commands) {
+      if (line.startsWith("--")) continue;
+      expectCli([...line.match(/"[^"]*"|\S+/g).map((part) => part.replaceAll('"', "")), "--help"], 0, /Usage: work-sdk/);
+    }
+  }
   console.log(`Packed consumer smoke passed for ${manifest.name}@${manifest.version}`);
 } finally {
   rmSync(temp, { recursive: true, force: true });
