@@ -128,7 +128,7 @@ describe("writes with several steps", () => {
 });
 
 describe("commit", () => {
-  const memory = () => memoryWorkAdapter({ items: [workItemFixture({ id: "1", identifier: "MEM-1", title: "First" })] });
+  const memory = () => memoryWorkAdapter({ now: () => new Date(), items: [workItemFixture({ id: "1", identifier: "MEM-1", title: "First" })] });
   /** Fails the next comment, before or after it is stored. */
   function flaky(error: unknown, arrives = false) {
     const base = memory();
@@ -220,18 +220,6 @@ describe("commit", () => {
       const later = await work.prepareComment("1", { body: "Hi" }, { checkDuplicates: true });
       expect(await work.reconcileComment(later, { idempotencyKey: "k" })).toMatchObject({ status: "unknown", candidates: [{ id: "comment-2" }, { id: "comment-1" }] });
       await expect(work.commit(later, { idempotencyKey: "k", acceptWarnings: true })).rejects.toBeInstanceOf(WorkAmbiguousCommitError);
-    });
-
-    it("needs a later time when the plan does not know the older comments", async () => {
-      let now = "2026-01-01T00:00:00.000Z";
-      const adapter = memoryWorkAdapter({ now: () => new Date(now), items: [workItemFixture({ id: "1" })] });
-      const work = createWorkClient({ adapter: signed(adapter) });
-      await adapter.addComment("1", { body: "Hi" });
-      const plan = await work.prepareComment("1", { body: "Hi" });
-      expect((await work.reconcileComment(plan)).status).toBe("unknown");
-      now = "2026-01-01T00:00:01.000Z";
-      await adapter.addComment("1", { body: "Hi" });
-      expect(await work.reconcileComment(plan)).toMatchObject({ status: "applied", result: { comment: { id: "comment-2" } } });
     });
 
     it("works with a store that cannot settle keys, but does not pretend to release one", async () => {

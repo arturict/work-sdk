@@ -78,10 +78,21 @@ store-specific lease expires. Reuse the same business key.
 
 `WorkAmbiguousCommitError` is not retryable. For a comment,
 `client.reconcileComment(change, { idempotencyKey })` looks for it on the item. It
-settles the key only when exactly this text was posted by the same account after the
-plan was made. The adapter names its account in `currentUserId`. Without that, and in
-every other case, it returns the comments with the same text as `candidates` and
-changes nothing. For creates and updates, look at the provider
+settles the key only when all of this is true:
+
+- the text is the same, including spaces and indentation. Only line endings and
+  newlines at the end may differ;
+- the same account posted it. The adapter names that account in `currentUserId`;
+- the plan was prepared with `checkDuplicates` and does not list the comment;
+- the comment is newer than the last change of the item that the plan knows. Both times
+  come from the provider;
+- the comment is not older than the plan. Here the clocks of the provider and of this
+  machine are compared. If this machine is ahead, a comment that did arrive can look too
+  old and has to be checked by hand.
+
+In every other case it returns the comments with the same text as `candidates` and
+changes nothing. It cannot tell apart two processes that post the same text with the same
+account at the same time. For creates and updates, look at the provider
 yourself. When nothing arrived, `client.releaseUnknown(change, idempotencyKey)`
 frees the key.
 

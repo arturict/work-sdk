@@ -51,7 +51,7 @@ function fakeGitHub() {
         throw new TypeError("socket closed");
       }
       if (method === "PATCH") Object.assign(issue, JSON.parse(String(init.body)), { updated_at: "2026-01-02T00:00:00Z" });
-      const comment = { id: 77 + comments.length, body: JSON.parse(String(init.body)).body, created_at: "2026-01-02T00:00:00Z", user: { login: "bot" } };
+      const comment = { id: 77 + comments.length, body: JSON.parse(String(init.body)).body, created_at: new Date().toISOString(), user: { login: "bot" } };
       if (url.endsWith("/comments")) comments.push(comment);
       if (control.loseNextWrite) {
         control.loseNextWrite = false;

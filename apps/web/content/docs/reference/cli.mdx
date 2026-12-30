@@ -76,7 +76,7 @@ A write is refused when its content contains the value of a configured credentia
 
 `WORK_SDK_STATE_DIR` replaces the location. The files contain hashes of the key and the content, the id of the item, and the id, time, and link of a comment. They contain no titles, texts, or credentials.
 
-If the answer of the provider gets lost, the command looks for the comment on the item. When your own account posted exactly this text after the plan was made, the run succeeds and the JSON output has `"recovered": true`. In every other case, and always for `create` and `update`, it ends with exit code 5, and the key blocks further attempts. If a comment with the same text is there but may be older or from somebody else, the error lists it under `candidates`. This is always so for Azure DevOps, for tokens that may not read their own account, and for a later run with the same key.
+If the answer of the provider gets lost, the command looks for the comment on the item. When your own account posted exactly this text, and certainly after the plan was made, the run succeeds and the JSON output has `"recovered": true`. In every other case, and always for `create` and `update`, it ends with exit code 5, and the key blocks further attempts. If a comment with the same text is there but may be older or from somebody else, the error lists it under `candidates`. This can happen when the clock of your machine is ahead. It is always so for Azure DevOps, for tokens that may not read their own account, and for a later run with the same key.
 
 ### Release a blocked key [#release]
 

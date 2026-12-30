@@ -143,9 +143,10 @@ describe("a GitLab project (4)", () => {
 
 describe("reconciling (5)", () => {
   const lost = async (body: string, found: Array<Partial<WorkComment>>, adapt = (adapter: WorkAdapter) => signed(adapter)) => {
+    const now = () => new Date("2026-01-02T00:00:00Z");
     const base = memoryWorkAdapter({ items: [workItemFixture({ id: "1", updatedAt: DATE })] });
     const comments: WorkComment[] = [];
-    const work = createWorkClient({ adapter: adapt({ ...base, addComment: async () => { throw new Error("socket closed"); }, listComments: async () => ({ items: comments }) }) });
+    const work = createWorkClient({ now, adapter: adapt({ ...base, addComment: async () => { throw new Error("socket closed"); }, listComments: async () => ({ items: comments }) }) });
     const plan = await work.prepareComment("1", { body }, { checkDuplicates: true });
     await expect(work.commit(plan, { idempotencyKey: "k" })).rejects.toBeInstanceOf(WorkAmbiguousCommitError);
     comments.push(...found.map((comment, index) => workCommentFixture({ id: `c${index}`, createdAt: "2026-01-02T00:00:00Z", ...comment })));
