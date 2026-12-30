@@ -279,3 +279,12 @@ test("every response carries baseline security headers", async () => {
   assert.match(config, /source: "\/\(\.\*\)"/);
   assert.match(await read("app/layout.tsx"), /referrer: "strict-origin-when-cross-origin"/);
 });
+
+test("the npm page and the repository show the same README, without links that break on npm", async () => {
+  const [repository, npm] = await Promise.all([read("../../README.md"), read("../../packages/work-sdk/README.md")]);
+  assert.equal(npm, repository);
+  for (const [, target] of repository.matchAll(/\]\(([^)]+)\)/g)) assert.match(target, /^(https:\/\/|#)/, target);
+  for (const [, slug] of repository.matchAll(/work-sdk\.vercel\.app\/docs\/([\w/-]+)/g)) {
+    await read(`content/docs/${slug}.mdx`);
+  }
+});

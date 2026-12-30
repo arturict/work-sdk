@@ -1,151 +1,150 @@
 # Work SDK
 
-**Let AI agents update work trackers without blind writes.**
+**A coding agent that writes to your issue tracker can post the same comment twice or overwrite a newer edit. Work SDK shows every change as a diff first, refuses it when the item has changed since, and recognizes retries by a key.**
 
-Work SDK is a unified TypeScript issue-tracker API for GitHub Issues, GitLab, Linear, Jira Cloud, and Azure DevOps. It turns every external mutation into a prepared, inspectable change before commit.
+One TypeScript API, command line, and MCP server for GitHub Issues, GitLab, Linear, Jira Cloud, and Azure DevOps.
 
-[Documentation](https://work-sdk.vercel.app/docs) · [Quickstart](https://work-sdk.vercel.app/docs/getting-started) · [Examples](https://work-sdk.vercel.app/docs/examples) · [Provider comparison](https://work-sdk.vercel.app/docs/providers) · [GitHub](https://github.com/arturict/work-sdk)
+[![npm version](https://img.shields.io/npm/v/work-sdk)](https://www.npmjs.com/package/work-sdk)
+[![CI](https://github.com/arturict/work-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/arturict/work-sdk/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/work-sdk)](https://github.com/arturict/work-sdk/blob/main/LICENSE)
 
 ```bash
 npm install work-sdk
 ```
 
-Requires Node.js 20 or later. Ships ESM, CommonJS, TypeScript declarations, zero runtime dependencies, and npm provenance.
+This runs as it is, without an account. Save it as `demo.mjs` and start it with `node demo.mjs`:
 
-## Try it without credentials
-
-The deterministic memory adapter exercises the same public contract as a real provider:
-
-```ts
+```js
 import { createWorkClient } from "work-sdk";
 import { memoryWorkAdapter, workItemFixture } from "work-sdk/testing";
 
-const adapter = memoryWorkAdapter({
-  items: [workItemFixture({
-    id: "123",
-    identifier: "DEMO-123",
-    title: "Ship the retry fix",
-  })],
-});
-
+const adapter = memoryWorkAdapter({ items: [workItemFixture({ id: "1", title: "Fix the retry" })] });
 const work = createWorkClient({ adapter });
-const change = await work.prepareComment("123", {
-  body: "The deployment completed successfully.",
-});
 
-console.log(change.summary, change.changes, change.warnings);
+const plan = await work.prepareUpdate("1", { state: "completed" }); // writes nothing
+console.log(plan.changes); // the diff, field by field
 
-const first = await work.commit(change, {
-  idempotencyKey: "deploy:production:123",
-});
-const replay = await work.commit(change, {
-  idempotencyKey: "deploy:production:123",
-});
+await adapter.update("1", { title: "Fix the retry today" }); // somebody else edits the item
 
-console.log(first.replayed);  // false
-console.log(replay.replayed); // true — no duplicate provider write
-console.log(first.comment.body); // typed as string for a comment receipt
+await work.commit(plan).catch((error) => console.log(error.name)); // WorkConflictError
 ```
 
-## Why a safe-write protocol?
+For a real tracker, replace the memory adapter with [one of five providers](#providers).
 
-A timeout cannot tell you whether an issue-tracker write failed or whether only its response was lost. Retrying can duplicate comments. At the same time, an item can change between an agent's read and write, making a previously reasonable update stale.
+## Command line
 
-Work SDK separates intent from execution:
+```bash
+npx work-sdk list --demo
+npx work-sdk update DEMO-1 --state completed --demo
+```
 
-1. **Prepare** reads current state, resolves provider semantics, and returns a field-level diff.
-2. **Inspect** lets an agent, policy, approval UI, or person review changes and warnings.
-3. **Commit** verifies the plan fingerprint and revision, then records idempotency.
+`--demo` needs no account. The second command prints the diff and asks before it writes. In a script it writes nothing without `--yes`.
 
-The same idempotency key with the same completed intent returns the stored receipt. Reusing that key with different intent fails with `WorkConflictError`; an uncertain provider outcome fails with `WorkAmbiguousCommitError` and blocks blind retries.
+```text
+Update DEMO-1: state
+  state
+    - In progress
+    + completed
+```
 
-## Connect a provider
+For your own tracker, set the variables of your provider and check them:
+
+```bash
+export GITHUB_REPOSITORY=acme/web GITHUB_TOKEN=…
+npx work-sdk doctor
+npx work-sdk list --state open
+npx work-sdk comment 123 --body "Fixed in the last release."
+```
+
+Public GitHub issues can be read without a token. Every command has `--json` for agents. [All commands and variables](https://work-sdk.vercel.app/docs/reference/cli)
+
+## MCP server
+
+```bash
+claude mcp add work-sdk -- npx -y work-sdk mcp
+codex mcp add work-sdk -- npx -y work-sdk mcp
+```
+
+The agent gets six tools: `list`, `get`, `prepare_create`, `prepare_update`, `prepare_comment`, and `commit`. Only `commit` writes, and it accepts only a prepared plan. An update is refused when the item changed since the agent last read it. Add `--read-only` to leave out all writes, or `--demo` to try it without an account. [Setup for other hosts](https://work-sdk.vercel.app/docs/guides/mcp)
+
+## Agent skill
+
+```bash
+npx skills add arturict/work-sdk
+```
+
+[The skill](https://github.com/arturict/work-sdk/blob/main/skills/work-sdk/SKILL.md) teaches an agent to set up Work SDK, to preview before it writes, and to stop when the outcome of a write is unknown.
+
+## Providers
 
 ```ts
 import { createWorkClient } from "work-sdk";
 import { github } from "work-sdk/github";
 
 const work = createWorkClient({
-  adapter: github({
-    token: process.env.GITHUB_TOKEN!,
-    owner: "acme",
-    repo: "web",
-  }),
-});
-
-const change = await work.prepareUpdate("123", { state: "closed" });
-console.log(change.changes, change.warnings);
-
-await work.commit(change, {
-  idempotencyKey: "merge:acme/web#481",
+  adapter: github({ token: process.env.GITHUB_TOKEN!, owner: "acme", repo: "web" }),
 });
 ```
 
-Credentials remain inside adapters and never appear in prepared changes.
-
-## Supported providers
-
-| Provider | Import | Highlights |
+| Provider | Import | Stale updates |
 | --- | --- | --- |
-| GitHub Issues | `work-sdk/github` | Issues, comments, labels, assignees, open/closed state |
-| GitLab.com and Self-Managed | `work-sdk/gitlab` | Issues, comments, OAuth/private tokens, guarded label writes |
-| Linear | `work-sdk/linear` | Team states, priorities, projects, comments |
-| Jira Cloud | `work-sdk/jira` | Project transitions, ADF descriptions, comments |
-| Azure DevOps / Azure Boards | `work-sdk/azure-devops` | WIQL, process maps, parent links, atomic revision tests |
-| Deterministic testing | `work-sdk/testing` | In-memory adapter and fixtures |
+| [GitHub Issues](https://work-sdk.vercel.app/docs/providers/github) | `work-sdk/github` | Checked directly before the write |
+| [GitLab.com and Self-Managed](https://work-sdk.vercel.app/docs/providers/gitlab) | `work-sdk/gitlab` | Checked directly before the write |
+| [Linear](https://work-sdk.vercel.app/docs/providers/linear) | `work-sdk/linear` | Checked directly before the write |
+| [Jira Cloud](https://work-sdk.vercel.app/docs/providers/jira) | `work-sdk/jira` | Checked directly before the write |
+| [Azure DevOps](https://work-sdk.vercel.app/docs/providers/azure-devops) | `work-sdk/azure-devops` | Refused by Azure DevOps itself, atomically |
 
-Provider capabilities are runtime data. Check them before an agent proposes an operation:
+A field that a provider cannot represent appears as a warning in the prepared change, and `work.capabilities` lists what the adapter supports.
 
-```ts
-if (!work.capabilities.priorities) {
-  // Omit priority or route through a provider-specific implementation.
-}
-```
-
-## Work SDK or an official SDK?
-
-Use Work SDK when you need a common issue-tracker client, a diff or approval boundary, coordinated retries, or stale-write protection. Use an official provider SDK when you need the provider's complete API surface or highly specific features with no normalization.
-
-Work SDK is intentionally a focused safety and portability layer.
-
-## Durable idempotency
-
-The default store atomically coordinates retries inside one process. Serverless, clustered, and job systems must provide a durable store with an atomic claim:
+## Webhooks
 
 ```ts
-import type { IdempotencyStore } from "work-sdk";
+import { receiveWebhook } from "work-sdk/webhooks";
 
-const store: IdempotencyStore = {
-  async acquire(key, intentFingerprint) {
-    return db.claimWorkSdkIntent({ key, intentFingerprint });
-  },
-  async complete(key, leaseId, result) {
-    await db.completeWorkSdkIntent({ key, leaseId, result });
-  },
-  async abandon(key, leaseId, outcome) {
-    await db.abandonWorkSdkIntent({ key, leaseId, outcome });
-  },
-};
-
-const work = createWorkClient({ adapter, idempotencyStore: store });
+const event = receiveWebhook(
+  { provider: "github", secret: process.env.GITHUB_WEBHOOK_SECRET! },
+  { headers: request.headers, body: await request.text() },
+);
+if (event?.type === "comment.created") console.log(event.item.identifier, event.comment?.body);
 ```
 
-Use a stable key derived from a business event—not a random agent-run identifier.
+It verifies the request and returns one typed event for all five providers. They do not prove the same things: Azure DevOps, for example, signs nothing. `event.verification` tells you what was checked. [What each provider signs](https://work-sdk.vercel.app/docs/reference/webhooks)
 
-An atomic claim is mandatory: a plain `get` followed by `set` can duplicate writes across workers. See the [complete store contract](https://github.com/arturict/work-sdk/blob/main/docs/idempotency.md).
+## How writes stay safe
 
-## Learn more
+1. **Prepare** reads the current item and returns the diff, the warnings, and the revision. It writes nothing.
+2. **Inspect** the plan in your code, in an approval step, or with the agent. It is plain JSON and contains no credentials.
+3. **Commit** checks that the plan was not altered and that the item has not changed, writes, and returns a receipt.
 
-- [Why retries create duplicate issue comments](https://work-sdk.vercel.app/guides/agent-safe-work-tracker-writes)
-- [Safe-write protocol](https://work-sdk.vercel.app/docs/concepts/safe-writes)
-- [GitHub guide](https://work-sdk.vercel.app/docs/providers/github)
-- [GitLab guide](https://work-sdk.vercel.app/docs/providers/gitlab)
-- [Linear guide](https://work-sdk.vercel.app/docs/providers/linear)
-- [Jira Cloud guide](https://work-sdk.vercel.app/docs/providers/jira)
-- [Azure DevOps guide](https://work-sdk.vercel.app/docs/providers/azure-devops)
-- [Agent integration guide](https://work-sdk.vercel.app/docs/guides/agents)
-- [Testing guide](https://work-sdk.vercel.app/docs/guides/testing)
-- [Client API reference](https://work-sdk.vercel.app/docs/reference/client)
-- [Normalized errors](https://work-sdk.vercel.app/docs/reference/errors)
+To make retries safe, give the commit a key that comes from the event, not from the agent run:
 
-Open source under the MIT License.
+```ts
+const plan = await work.prepareComment("123", { body: "Deployed to production." });
+await work.commit(plan, { idempotencyKey: "deploy:481:comment" });
+```
+
+The same key with the same content returns the first receipt instead of posting again. The same key with different content fails.
+
+| Error | Meaning |
+| --- | --- |
+| `WorkConflictError` | The item changed, or the key belongs to a different write. Prepare again. |
+| `WorkInFlightError` | Another worker is using this key right now. |
+| `WorkAmbiguousCommitError` | The write may have reached the provider. Check before you try again. |
+
+[All errors](https://work-sdk.vercel.app/docs/reference/errors)
+
+### What it does not do
+
+- For GitHub, GitLab, Linear, and Jira a very small window remains between the check and the write. Only Azure DevOps updates are atomic.
+- Without an idempotency key, the library does not recognize a repeated comment.
+- The default key store lives in one process. Several processes or serverless functions need [a shared store with an atomic claim](https://github.com/arturict/work-sdk/blob/main/docs/idempotency.md).
+- It covers issues and comments, not the complete API of a provider. If you only read data or need features of one provider, its own SDK is the better choice.
+
+## More
+
+- [Getting started](https://work-sdk.vercel.app/docs/getting-started), [example apps](https://work-sdk.vercel.app/docs/examples), and [client reference](https://work-sdk.vercel.app/docs/reference/client)
+- [The safe-write protocol in detail](https://work-sdk.vercel.app/docs/concepts/safe-writes)
+- [Build an agent tool with the library](https://work-sdk.vercel.app/docs/guides/agents) and [test it without a provider](https://work-sdk.vercel.app/docs/guides/testing)
+- [Contributing](https://github.com/arturict/work-sdk/blob/main/CONTRIBUTING.md), [security policy](https://github.com/arturict/work-sdk/blob/main/SECURITY.md), and [questions](https://github.com/arturict/work-sdk/discussions)
+
+Work SDK needs Node.js 20 or newer and has no runtime dependencies. MIT licensed.
