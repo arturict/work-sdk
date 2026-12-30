@@ -21,7 +21,7 @@ The command line and the MCP server need a version of `work-sdk` that has them. 
 
 ## Set up
 
-Run `npx -y work-sdk doctor`. It lists the variables of each provider, says which are set, and checks the credentials with one read. It never prints a value.
+Run `npx -y work-sdk doctor`. It lists the variables of each provider, says which are set, and checks that reading works. It never prints a credential.
 
 | Provider | Variables |
 | --- | --- |
@@ -49,11 +49,12 @@ Write, always in two calls:
 ```bash
 # 1. Preview. Writes nothing and exits with code 3.
 npx -y work-sdk update 123 --state completed --json
-# 2. Check "changes" and "warnings". Then apply exactly that, with "revision" from the preview.
-npx -y work-sdk update 123 --state completed --yes --expect-revision <revision> --json
+# 2. Check "changes" and "warnings". Then apply exactly that, with "plan" from the preview.
+PLAN="the plan code of that preview"
+npx -y work-sdk update 123 --state completed --yes --expect-plan "$PLAN" --json
 ```
 
-`create` and `comment` work the same way. `create` has no revision, so leave out `--expect-revision`. Pass long text with `--body-file` or `--description-file`; `-` reads stdin.
+`create` and `comment` work the same way. Pass long text with `--body-file` or `--description-file`; `-` reads stdin.
 
 - `--label` and `--assignee` on `update` replace the whole set. Read the item first and pass every value that should stay.
 - When a retry is possible, such as in a script or CI job, add `--idempotency-key` with a key taken from the event, for example `deploy-481-comment`. Never use a random value.
@@ -75,7 +76,7 @@ claude mcp add work-sdk -- npx -y work-sdk mcp
 codex mcp add work-sdk -- npx -y work-sdk mcp
 ```
 
-Add `--read-only` when no writes are needed. Call a prepare tool, check its `diff`, then call `commit` with the `plan_id` and the exact `summary` it returned. If the error code is `conflict`, somebody changed the item: read it with `get`, fold their change into yours, and prepare again. If it is `ambiguous`, stop and tell the user.
+Add `--read-only` when no writes are needed. Read an item with `get` before you prepare an update of it. Call a prepare tool, check its `diff`, then call `commit` with the `plan_id` and the exact `summary` it returned. If the error code is `conflict`, somebody changed the item: read it with `get`, fold their change into yours, and prepare again. If it is `ambiguous`, stop and tell the user.
 
 ## Library
 

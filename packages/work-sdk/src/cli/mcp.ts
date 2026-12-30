@@ -8,11 +8,11 @@ import type { CreateWorkItemInput, ListWorkItemsInput, PreparedWorkChange, Updat
 import { type Connection, isReadOnly, itemId, redactor } from "./connection.js";
 import { failure } from "./failure.js";
 import type { CliIo } from "./io.js";
-import { renderChange, withoutRaw } from "./render.js";
+import { approvalSummary, leaksCredential, renderChange, withoutRaw } from "./render.js";
 import { VERSION } from "./version.js";
 
 const MAX_PLANS = 200;
-const MAX_SEEN = 10_000;
+const MAX_READ = 1_000;
 const STATES = ["backlog", "unstarted", "started", "completed", "canceled"] as const;
 
 export interface McpOptions {
@@ -45,29 +45,31 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
   const redact = redactor(io.env);
   const plans = new Map<string, PreparedWorkChange>();
   /**
-   * The revision of each item that the agent last read. A plan alone only notices edits made after it was
-   * prepared, but a new description is usually based on the text the agent read before that.
+   * The revision of each item that the agent last read in full. A plan alone only notices edits made after it
+   * was prepared, but a new description is usually based on the text the agent read before that. An item
+   * missing here counts as unread, so forgetting one costs a read and never an edit.
    */
   const seen = new Map<string, string>();
   const remember = (item: Pick<WorkItem, "id" | "revision">): void => {
     seen.delete(item.id);
     seen.set(item.id, item.revision);
-    if (seen.size > MAX_SEEN) seen.delete(seen.keys().next().value!);
+    if (seen.size > MAX_READ) seen.delete(seen.keys().next().value!);
   };
   const readOnlyReason = options.readOnly ? "--read-only is set" : isReadOnly(io.env) ? "WORK_SDK_READ_ONLY is set" : connection.readOnlyReason;
   const call = () => ({ signal: AbortSignal.timeout(options.timeoutMs) });
 
   const answer = async (run: () => Promise<unknown>) => {
     try {
-      return { content: [{ type: "text" as const, text: redact(JSON.stringify(await run(), null, 2)) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(redact.value(await run()), null, 2) }] };
     } catch (error) {
-      return { content: [{ type: "text" as const, text: redact(JSON.stringify(failure(error).json, null, 2)) }], isError: true };
+      return { content: [{ type: "text" as const, text: JSON.stringify(redact.value(failure(error).json), null, 2) }], isError: true };
     }
   };
 
   const propose = (change: PreparedWorkChange): unknown => {
+    if (leaksCredential(change, redact.value)) throw new WorkValidationError("The new content contains the value of a configured credential. Nothing was prepared.");
     const shared = {
-      summary: change.summary,
+      summary: approvalSummary(change, connection.storeScope),
       diff: renderChange(change),
       changes: change.changes,
       ...(change.current?.url ? { url: change.current.url } : {}),
@@ -135,8 +137,6 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
     server.registerTool("list", { title: "List work items", description: "List work items without their descriptions. Use get for a full item.", inputSchema: listFields, annotations: reads }, (input) =>
       answer(async () => {
         const page = await client.list(withoutUndefined({ limit: 20, ...input }) as ListWorkItemsInput, call());
-        // A list has no descriptions, so it must not count as having read a change to one.
-        for (const item of page.items) if (!seen.has(item.id)) remember(item);
         return {
           items: page.items.map(({ description: _description, raw: _raw, ...item }) => withoutRaw(item)),
           ...(page.nextCursor ? { next_cursor: page.nextCursor } : {}),
@@ -158,19 +158,22 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
         description: "Return the diff and plan for a new item. Writes nothing; call commit to apply it.",
         inputSchema: createFields,
         annotations: reads,
-      }, (input) => answer(async () => propose(await client.prepareCreate(fields(input) as CreateWorkItemInput))));
+      }, (input) => answer(async () => propose(await client.prepareCreate({
+        ...(fields(input) as CreateWorkItemInput),
+        ...(connection.defaultProject === undefined ? {} : { project: connection.defaultProject }),
+      }))));
     }
 
     server.registerTool("prepare_update", {
       title: "Prepare an update",
-      description: "Return the field-level diff and plan for changing an item. Writes nothing; call commit to apply it.",
+      description: "Return the field-level diff and plan for changing an item. Needs a get of that item first. Writes nothing; call commit to apply it.",
       inputSchema: updateFields,
       annotations: reads,
     }, (input) => answer(async () => {
       const change = await client.prepareUpdate(itemId(connection, input.id), fields(input) as UpdateWorkItemInput, call());
       const known = seen.get(change.current.id);
-      if (known === undefined) remember(change.current);
-      else if (known !== change.expectedRevision) {
+      if (known === undefined) throw new WorkValidationError("Read the item with get first, so that the change is based on its current content. No plan was made.");
+      if (known !== change.expectedRevision) {
         throw new WorkConflictError("The item changed after you last read it. No plan was made.", { provider: adapter.provider });
       }
       return propose(change);
@@ -194,19 +197,20 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
       inputSchema: z.object({
         plan_id: z.string(),
         // Hosts show these arguments when they ask a person for approval, and an id alone would tell them nothing.
-        summary: z.string().describe("The summary of that plan, copied exactly"),
+        summary: z.string().describe("The complete summary of that plan, copied exactly"),
       }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     }, (input) => answer(async () => {
       const change = plans.get(input.plan_id);
       if (!change) throw new WorkValidationError("Unknown plan_id. Only a plan returned by a prepare tool of this session can be committed.");
-      if (!sameSummary(input.summary, change.summary)) throw new WorkValidationError(`The summary does not belong to this plan. The plan is: ${change.summary}`);
+      const summary = redact.text(approvalSummary(change, connection.storeScope));
+      if (!sameSummary(input.summary, summary)) throw new WorkValidationError(`The summary does not belong to this plan. The plan is: ${summary}`);
       const result = await client.commit(change, { idempotencyKey: idempotencyKey(change), ...call() });
       // The agent's own write is no surprise to it, unless it had already missed an edit before.
       if (!result.replayed && (change.action === "create" || seen.get(result.item.id) === change.expectedRevision)) remember(result.item);
       return {
         status: result.replayed ? "already_done" : "committed",
-        summary: change.summary,
+        summary,
         item: withoutRaw(result.item),
         ...(result.comment ? { comment: withoutRaw(result.comment) } : {}),
         ...(result.replayed ? { note: "The same write was already applied in this session, so nothing was sent again." } : {}),

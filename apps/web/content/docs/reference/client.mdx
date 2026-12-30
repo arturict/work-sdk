@@ -18,7 +18,15 @@ function createWorkClient(options: {
 }): WorkClient;
 ```
 
-`adapter` is required. The default idempotency store is process-local memory. `now` exists for deterministic testing and should normally be omitted.
+`adapter` is required. The default idempotency store is in memory and belongs to this one client. Pass the same `idempotencyStore` to every client that should share keys. `now` exists for deterministic testing and should normally be omitted.
+
+```ts
+const idempotencyStore = new MemoryIdempotencyStore(); // one process
+const triage = createWorkClient({ adapter: webRepository, idempotencyStore });
+const deploys = createWorkClient({ adapter: webRepository, idempotencyStore });
+```
+
+The client adds only the provider name to a key. Use one store per repository or project, or put its name into the key.
 
 ## Read methods [#reads]
 

@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { createWorkClient } from "../client.js";
-import { WorkConflictError } from "../errors.js";
+import { WorkConflictError, WorkValidationError } from "../errors.js";
 import type {
-  CommitResult, CreateWorkItemInput, ListWorkItemsInput, PreparedWorkChange, UpdateWorkItemInput,
+  CommitResult, CreateWorkItemInput, ListWorkItemsInput, PreparedCommentWorkChange, PreparedUpdateWorkChange, PreparedWorkChange, UpdateWorkItemInput,
   WorkItemKind, WorkItemPriority, WorkItemState,
 } from "../types.js";
 import { type Connection, ConfigError, connect, isReadOnly, itemId, redactor } from "./connection.js";
@@ -12,7 +12,7 @@ import { EXIT, failure, type Outcome, UsageError } from "./failure.js";
 import { FileIdempotencyStore, stateDirectory } from "./file-store.js";
 import { HELP } from "./help.js";
 import type { CliIo } from "./io.js";
-import { renderChange, renderItem, renderList, renderReceipt, withoutRaw } from "./render.js";
+import { leaksCredential, planCode, renderChange, renderItem, renderList, renderReceipt, withoutRaw } from "./render.js";
 import { VERSION } from "./version.js";
 
 const STATES: readonly WorkItemState[] = ["backlog", "unstarted", "started", "completed", "canceled", "unknown"];
@@ -30,7 +30,7 @@ const flag = { type: "boolean" } as const;
 
 const GLOBAL: Options = { provider: text, demo: flag, json: flag, timeout: text, help: { ...flag, short: "h" } };
 const WRITE: Options = {
-  yes: { ...flag, short: "y" }, "dry-run": flag, "accept-warnings": flag, "expect-revision": text, "idempotency-key": text,
+  yes: { ...flag, short: "y" }, "dry-run": flag, "accept-warnings": flag, "expect-plan": text, "expect-revision": text, "idempotency-key": text,
 };
 const FIELDS: Options = {
   title: text, description: text, "description-file": text, state: text, priority: text, label: many, assignee: many, parent: text,
@@ -158,7 +158,18 @@ async function write(io: CliIo, flags: Flags, connection: Connection, change: Pr
       { provider: change.provider },
     );
   }
+  const code = planCode(change, connection.storeScope);
+  const expectedPlan = flags.text("expect-plan");
+  if (expectedPlan !== undefined && expectedPlan !== code) {
+    throw new WorkConflictError("This is not the previewed change: its content differs, or the item changed since the preview", {
+      provider: change.provider, details: { expected: expectedPlan, actual: code },
+    });
+  }
+  if (leaksCredential(change, redactor(io.env).value)) {
+    throw new WorkValidationError("The new content contains the value of a configured credential. Nothing was sent.", { provider: change.provider });
+  }
   const plan = {
+    plan: code,
     provider: change.provider,
     action: change.action,
     summary: change.summary,
@@ -175,7 +186,7 @@ async function write(io: CliIo, flags: Flags, connection: Connection, change: Pr
   const diff = renderChange(change);
 
   if (change.action === "update" && !change.changes.length) return outcome(EXIT.done, "unchanged", `${diff}. Nothing was sent.`);
-  const confirmHint = `Nothing was written. To apply it, add --yes${change.warnings.length ? " --accept-warnings" : ""}${change.expectedRevision === undefined ? "" : ` --expect-revision ${change.expectedRevision}`}`;
+  const confirmHint = `Nothing was written. To apply it, add --yes${change.warnings.length ? " --accept-warnings" : ""} --expect-plan ${code}`;
   if (flags.on("dry-run")) return outcome(EXIT.done, "preview", `${diff}\n\n${confirmHint}`);
 
   let acceptWarnings = flags.on("accept-warnings");
@@ -214,7 +225,7 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
   const key = flags.text("idempotency-key");
   const client = createWorkClient({
     adapter: connection.adapter,
-    ...(key !== undefined && !connection.demo ? { idempotencyStore: new FileIdempotencyStore(stateDirectory(io.env), connection.scope) } : {}),
+    ...(key !== undefined && !connection.demo ? { idempotencyStore: new FileIdempotencyStore(stateDirectory(io.env), connection.storeScope) } : {}),
   });
   const call = () => ({ signal: AbortSignal.timeout(timeoutMs) });
 
@@ -232,12 +243,23 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
   const blocked = isReadOnly(io.env) ? "WORK_SDK_READ_ONLY is set" : connection.readOnlyReason;
   if (blocked) throw new ConfigError(`Writing is disabled: ${blocked}`);
   let change: PreparedWorkChange;
-  if (command === "create") change = await client.prepareCreate(await createInput(io, flags));
-  else if (command === "update") change = await client.prepareUpdate(target, await updateInput(io, flags), call());
-  else {
-    const body = await longText(io, flags, "body");
-    if (!body?.trim()) throw new UsageError("comment needs --body or --body-file");
-    change = await client.prepareComment(target, { body }, call());
+  if (command === "create") {
+    const input = await createInput(io, flags);
+    const project = input.project ?? connection.defaultProject;
+    change = await client.prepareCreate({ ...input, ...(project === undefined ? {} : { project }) });
+  } else {
+    let prepare: (id: string) => Promise<PreparedUpdateWorkChange | PreparedCommentWorkChange>;
+    if (command === "update") {
+      const input = await updateInput(io, flags);
+      prepare = (id) => client.prepareUpdate(id, input, call());
+    } else {
+      const body = await longText(io, flags, "body");
+      if (!body?.trim()) throw new UsageError("comment needs --body or --body-file");
+      prepare = (id) => client.prepareComment(id, { body }, call());
+    }
+    const first = await prepare(target);
+    // Linear accepts both ENG-123 and a UUID. One spelling per item keeps a repeated key recognizable.
+    change = first.targetId === first.current.id ? first : await prepare(first.current.id);
   }
   return write(io, flags, connection, change, (prepared, acceptWarnings) =>
     client.commit(prepared, { acceptWarnings, ...call(), ...(key === undefined ? {} : { idempotencyKey: key }) }));
@@ -248,8 +270,8 @@ export async function runCli(argv: readonly string[], unsafeIo: CliIo): Promise<
   const redact = redactor(unsafeIo.env);
   const io: CliIo = {
     ...unsafeIo,
-    stdout: (value) => unsafeIo.stdout(redact(value)),
-    stderr: (value) => unsafeIo.stderr(redact(value)),
+    stdout: (value) => unsafeIo.stdout(redact.text(value)),
+    stderr: (value) => unsafeIo.stderr(redact.text(value)),
   };
   const [command, ...rest] = argv;
   if (command === undefined || command === "help" || command === "-h" || command === "--help") {
@@ -278,7 +300,7 @@ export async function runCli(argv: readonly string[], unsafeIo: CliIo): Promise<
       return outcome.code;
     }
   }
-  if (outcome.json !== undefined) io.stdout(json ? JSON.stringify(outcome.json, null, 2) : outcome.text);
+  if (outcome.json !== undefined) json ? unsafeIo.stdout(JSON.stringify(redact.value(outcome.json), null, 2)) : io.stdout(outcome.text);
   return outcome.code;
 }
 

@@ -16,7 +16,7 @@ Try it without an account:
 
 Writes print a field-level diff first and change nothing until you confirm at the
 prompt or pass --yes. To apply exactly what a preview showed, add the
---expect-revision value it printed; the write fails if the item changed since.
+--expect-plan value it printed; anything else is refused.
 
 list      --state <s,...>  backlog, unstarted, started, completed, canceled, open, closed
           --assignee <id>  --label <name>...  --query <text>  --project <id>
@@ -32,7 +32,9 @@ mcp       --read-only        Offer only the list and get tools
 
 Writes    -y, --yes                Apply without a prompt
           --dry-run                Only show the diff
-          --expect-revision <rev>  Fail if the item is no longer at this revision
+          --expect-plan <code>     Fail unless this is the previewed change
+          --expect-revision <rev>  Fail if the item is no longer at this revision;
+                                   checks nothing about the new content
           --accept-warnings        Apply although the provider ignores some fields
           --idempotency-key <key>  Never apply the same key twice on this machine
 

@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { WorkAuthenticationError, WorkValidationError } from "./errors.js";
+import { WorkAuthenticationError, WorkError, WorkValidationError } from "./errors.js";
 import { withoutUndefined } from "./internal.js";
 import {
   AZURE_KINDS, AZURE_PRIORITIES, AZURE_STATES, azureTags, githubItemState, githubKind, gitlabKind, gitlabState,
@@ -528,7 +528,14 @@ export function parseUnverifiedWebhook(provider: WebhookProvider, request: Webho
   const normalize = lookup<typeof github>({ github, gitlab, linear, jira, "azure-devops": azure }, provider);
   if (!normalize) throw new WorkValidationError(`Unknown webhook provider: ${String(provider)}`);
   const payload = parse(provider, bytes(request.body));
-  const draft = normalize(payload, (name) => header(request.headers, name));
+  let draft: Draft | undefined;
+  try {
+    draft = normalize(payload, (name) => header(request.headers, name));
+  } catch (cause) {
+    // Normalizers rely on the documented shape, so a payload that breaks it ends in a native error.
+    if (cause instanceof WorkError) throw cause;
+    throw new WorkValidationError(`The ${provider} webhook payload is malformed`, { provider, cause });
+  }
   if (!draft) return undefined;
   if (!draft.item.id || !draft.item.identifier) {
     throw new WorkValidationError(`The ${provider} webhook does not say which item it is about`, { provider, details: { action: draft.action } });

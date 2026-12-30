@@ -6,7 +6,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { httpError, providerFetch, readBody, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
+import { httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
 import { fingerprint, sameNames } from "./internal.js";
 import { githubItemState, githubKind } from "./mapping.js";
 import type {
@@ -111,6 +111,7 @@ function issueRevision(value: GitHubIssue): string {
 }
 
 function mapIssue(value: GitHubIssue, owner: string, repo: string): WorkItem {
+  requireFields("github", "GitHub", value, ["number", "title", "state", "updated_at"]);
   return {
     id: String(value.number),
     identifier: `${owner}/${repo}#${value.number}`,
@@ -135,6 +136,7 @@ function mapIssue(value: GitHubIssue, owner: string, repo: string): WorkItem {
 }
 
 function mapComment(value: GitHubComment): WorkComment {
+  requireFields("github", "GitHub", value, ["id", "created_at"]);
   return {
     id: String(value.id), body: value.body ?? "", ...(value.user ? { author: user(value.user) } : {}),
     createdAt: value.created_at, ...(value.updated_at ? { updatedAt: value.updated_at } : {}),
@@ -236,6 +238,7 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
 
   const get = async (id: string, signal?: AbortSignal): Promise<WorkItem> => {
     const { body } = await request<GitHubIssue>(`${repoPath}/issues/${encodeURIComponent(id)}`, { ...(signal ? { signal } : {}) });
+    requireFields("github", "GitHub", body, ["number"]);
     if (body.pull_request) throw new WorkNotFoundError(`GitHub issue ${id} was not found`, { provider: "github" });
     // Transferred issues redirect to another repository, which this adapter must not read or write.
     if (/^\d+$/.test(id) && Number(id) !== body.number) {
@@ -273,7 +276,7 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
         else params.set("state", "all");
       }
       const { body, response } = await request<GitHubIssue[]>(`${repoPath}/issues?${params}`, { ...(callOptions?.signal ? { signal: callOptions.signal } : {}) });
-      const items = body
+      const items = requireList("github", "GitHub", body)
         .filter((item) => !item.pull_request)
         .map((item) => mapIssue(item, options.owner, options.repo))
         .filter((item) => requestedStates?.has(item.state) ?? true);
@@ -292,14 +295,13 @@ export function githubWorkAdapter(options: GitHubWorkAdapterOptions): WorkAdapte
       if (input.labels !== undefined) payload.labels = input.labels;
       const type = issueType(input);
       if (type !== undefined) payload.type = type;
+      const requested = input.state === undefined ? undefined : githubState(input.state);
       const { body } = await request<GitHubIssue>(`${repoPath}/issues`, { method: "POST", body: JSON.stringify(payload), ...(callOptions?.signal ? { signal: callOptions.signal } : {}) });
-      if (input.state !== undefined) {
-        const requested = githubState(input.state);
-        if (requested.state === "closed") {
-          await request(`${repoPath}/issues/${body.number}`, {
-            method: "PATCH", body: JSON.stringify(requested), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
-          });
-        }
+      requireFields("github", "GitHub", body, ["number"]);
+      if (requested?.state === "closed") {
+        await request(`${repoPath}/issues/${body.number}`, {
+          method: "PATCH", body: JSON.stringify(requested), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        });
       }
       const created = await get(String(body.number), callOptions?.signal);
       verifyApplied(created, input);

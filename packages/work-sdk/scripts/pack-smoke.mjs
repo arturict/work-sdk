@@ -11,6 +11,7 @@ async function smokeMcp(bin, env) {
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [bin, "mcp", "--demo"], env, stderr: "pipe" }));
   try {
     const call = async (name, args) => JSON.parse((await client.callTool({ name, arguments: args })).content[0].text);
+    await call("get", { id: "DEMO-1" });
     const plan = await call("prepare_update", { id: "DEMO-1", state: "completed" });
     const receipt = await call("commit", { plan_id: plan.plan_id, summary: plan.summary });
     const item = await call("get", { id: "DEMO-1" });
@@ -88,17 +89,28 @@ try {
   execFileSync(npm, [...npmPrefix, "exec", "--offline", "--", "work-sdk", "list", "--demo"], { cwd: temp, stdio: "pipe" });
   await smokeMcp(bin, clean);
   // The first sample in the README promises to run as it is.
-  const [, sample] = readFileSync(join(temp, "node_modules", "work-sdk", "README.md"), "utf8").match(/```js\n([\s\S]*?)```/);
+  const [, sample] = readFileSync(join(temp, "node_modules", "work-sdk", "README.md"), "utf8").match(/```js\r?\n([\s\S]*?)```/);
   writeFileSync(join(temp, "demo.mjs"), sample);
   const demo = execFileSync(process.execPath, ["demo.mjs"], { cwd: temp, encoding: "utf8", env: clean });
   if (!/completed[\s\S]*WorkConflictError/.test(demo)) throw new Error(`The README sample printed:\n${demo}`);
-  // Agents run the documented commands literally. --help parses all flags but executes nothing.
+  // Agents run the documented commands literally, so run them too, against the demo data.
+  writeFileSync(join(temp, "notes.md"), "From a file\n");
   for (const document of ["README.md", "skills/work-sdk/SKILL.md", "apps/web/content/docs/reference/cli.mdx", "apps/web/content/docs/guides/mcp.mdx"]) {
-    const commands = [...readFileSync(resolve(cwd, "../..", document), "utf8").matchAll(/npx (?:-y )?work-sdk ([^\n`]+)/g)];
+    const commands = [...readFileSync(resolve(cwd, "../..", document), "utf8").matchAll(/npx (?:-y )?work-sdk ([^\r\n`]+)/g)];
     if (!commands.length) throw new Error(`${document} contains no commands`);
+    let plan;
     for (const [, line] of commands) {
-      if (line.startsWith("--")) continue;
-      expectCli([...line.match(/"[^"]*"|\S+/g).map((part) => part.replaceAll('"', "")), "--help"], 0, /Usage: work-sdk/);
+      const args = line.match(/"[^"]*"|\S+/g).map((part) => part.replaceAll('"', "").replace("$PLAN", plan).replace(/^123$/, "DEMO-1"));
+      // The server itself was already driven above. Its flags still have to parse.
+      if (args[0] === "mcp") {
+        expectCli([...args, "--help"], 0, /Usage: work-sdk/);
+        continue;
+      }
+      if (!args[0].startsWith("-") && !args.includes("--demo")) args.push("--demo");
+      const result = cli(...args);
+      const preview = ["create", "update", "comment"].includes(args[0]) && !args.includes("--yes");
+      if (result.status !== (preview ? 3 : 0)) throw new Error(`${document}: work-sdk ${args.join(" ")} exited with ${result.status}:\n${result.stdout}${result.stderr}`);
+      if (args.includes("--json")) plan = JSON.parse(result.stdout).plan ?? plan;
     }
   }
   console.log(`Packed consumer smoke passed for ${manifest.name}@${manifest.version}`);

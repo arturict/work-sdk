@@ -50,7 +50,9 @@ Some hosts pass only selected variables to a server. If the provider is reported
 | `prepare_create`, `prepare_update`, `prepare_comment` | No | The diff, a summary, and a `plan_id` |
 | `commit` | Yes | A receipt with the item and the comment |
 
-`commit` takes the `plan_id` and the summary of that plan. The summary has to match, so the approval prompt of your host shows what is about to be written instead of a bare id. Let the host run the other tools freely and ask you before `commit`.
+`commit` takes the `plan_id` and the summary of that plan. The summary contains the new content, shortened after 400 characters per field, and a code that is different for every content. It has to match the plan, so the approval prompt of your host shows what is about to be written. The complete diff is in the answer of the prepare tool.
+
+`prepare_update` needs a `get` of the same item first. `prepare_create` is missing when the configuration cannot create items, for example Linear without `LINEAR_TEAM_ID`. Let the host run the other tools freely and ask you before `commit`.
 
 Start the server with `--read-only`, or set `WORK_SDK_READ_ONLY=1`, to offer only `list` and `get`. The server is also read-only when GitHub is configured without a token.
 

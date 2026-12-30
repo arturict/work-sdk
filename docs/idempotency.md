@@ -82,6 +82,7 @@ fails.
 - test two independent clients against the same store;
 - test a lost response after a provider-side success.
 
-The bundled `MemoryIdempotencyStore` implements the protocol for one process.
+The bundled `MemoryIdempotencyStore` implements the protocol for the clients it is
+passed to, in one process. A client without an explicit store gets its own.
 It is deterministic and useful for tests, CLIs, and examples, but it is not a
 distributed database.

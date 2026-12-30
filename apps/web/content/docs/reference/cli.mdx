@@ -19,7 +19,7 @@ npx work-sdk update DEMO-1 --state completed --demo
 
 ## Configure a provider [#configure]
 
-The command reads environment variables and nothing else. `npx work-sdk doctor` lists them, shows which ones are set, and makes one read to check the credentials. It never prints a value.
+The command reads environment variables and nothing else. `npx work-sdk doctor` lists them, shows which ones are set, names the configured repository or project, and checks the credentials with one read (two for Jira). It never prints a credential.
 
 | Provider | Required | Optional |
 | --- | --- | --- |
@@ -47,14 +47,17 @@ npx work-sdk comment 123 --body-file notes.md
 
 A write prints its diff and then waits for an answer at the prompt. Without a terminal, or with `--json`, it stops there with exit code 3. Pass `--yes` to apply it.
 
-Someone can edit the item between a preview and the run with `--yes`. To apply exactly what was previewed, add the revision that the preview printed:
+Someone can edit the item between a preview and the run with `--yes`. To apply exactly what was previewed, pass the `plan` code that the preview printed:
 
 ```bash
 npx work-sdk update 123 --title "New title" --json
-npx work-sdk update 123 --title "New title" --yes --expect-revision <revision>
+PLAN="the plan code of that preview"
+npx work-sdk update 123 --title "New title" --yes --expect-plan "$PLAN"
 ```
 
-The second command fails with exit code 4 if the item changed in between.
+The second command fails with exit code 4 if the item changed in between, or if anything about the new content differs from the preview, for example an edited `--body-file`. `--expect-revision` checks only that the item is still at a revision you read earlier, and nothing about the new content.
+
+A write is refused when its content contains the value of a configured credential, because the diff could not show it.
 
 ## Retry safely [#retry]
 
@@ -71,4 +74,4 @@ The second command fails with exit code 4 if the item changed in between.
 | 4 | Conflict, nothing written |
 | 5 | Outcome unknown: check the item before trying again |
 
-With `--json`, results and errors are one JSON document on stdout.
+With `--json`, results and errors are one JSON document on stdout. `--help` stays plain text, and `mcp` speaks its own protocol.

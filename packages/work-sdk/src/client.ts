@@ -182,21 +182,25 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       if (!adapter.capabilities.comments) throw new WorkUnsupportedError(`${adapter.provider} does not support comments`, { provider: adapter.provider });
       assertNonEmpty(id, "id");
       assertNonEmpty(input.body, "body");
+      const comment = structuredClone(input);
       const current = await adapter.get(id, callOptions);
       return prepared({
         action: "comment",
         provider: adapter.provider,
         targetId: id,
-        input: structuredClone(input),
+        input: comment,
         current,
-        changes: [{ field: "comment", before: undefined, after: input.body }],
+        changes: [{ field: "comment", before: undefined, after: comment.body }],
         warnings: [],
         summary: `Comment on ${current.identifier}`,
         expectedRevision: current.revision,
       }, now());
     },
 
-    async commit(change, commitOptions = {}) {
+    async commit(plan, options = {}) {
+      // Copied before the first await: the caller could otherwise change the plan after it was validated.
+      const change = structuredClone(plan);
+      const commitOptions = { ...options };
       if (!["create", "update", "comment"].includes(change.action)) {
         throw new WorkValidationError(`Unknown prepared action: ${String(change.action)}`, {
           provider: adapter.provider,
@@ -250,7 +254,7 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
                 },
               });
             }
-            return replayResult<typeof change>(acquired.result);
+            return replayResult<typeof plan>(acquired.result);
           }
           if (acquired.status === "conflict") {
             throw new WorkConflictError("Idempotency key was already used for a different prepared change", {
@@ -355,7 +359,7 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
             });
           }
         }
-        return result as CommitResultFor<typeof change>;
+        return result as CommitResultFor<typeof plan>;
       } finally {
         releaseLock();
       }
