@@ -15,6 +15,7 @@
     "providers/jira",
     "providers/azure-devops",
     "---Reference---",
+    "reference/cli",
     "reference/client",
     "reference/errors",
     "---Guides---",

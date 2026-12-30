@@ -1,0 +1,74 @@
+---
+title: Command line
+description: Read and write work items from a terminal, a script, or a coding agent. Every write shows its field-level diff first and changes nothing until it is confirmed.
+seoTitle: Work SDK command line reference
+keywords:
+  - issue tracker CLI
+  - GitHub Issues command line
+  - coding agent CLI
+---
+
+## Try it without an account [#demo]
+
+```bash
+npx work-sdk list --demo
+npx work-sdk update DEMO-1 --state completed --demo
+```
+
+`--demo` uses three sample items in memory. No request is made, and every command starts from the same data again.
+
+## Configure a provider [#configure]
+
+The command reads environment variables and nothing else. `npx work-sdk doctor` lists them, shows which ones are set, and makes one read to check the credentials. It never prints a value.
+
+| Provider | Required | Optional |
+| --- | --- | --- |
+| GitHub Issues | `GITHUB_REPOSITORY` (`owner/repo`) | `GITHUB_TOKEN` or `GH_TOKEN`, `GITHUB_API_URL` |
+| GitLab | `GITLAB_PROJECT`, `GITLAB_TOKEN` or `GITLAB_OAUTH_TOKEN` | `GITLAB_API_BASE_URL` |
+| Linear | `LINEAR_API_KEY` or `LINEAR_ACCESS_TOKEN` | `LINEAR_TEAM_ID` (required to create) |
+| Jira Cloud | `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, or `JIRA_ACCESS_TOKEN` | `JIRA_PROJECT_KEY` (required to create), `JIRA_SITE_URL` |
+| Azure DevOps | `AZURE_DEVOPS_ORGANIZATION`, `AZURE_DEVOPS_PROJECT`, `AZURE_DEVOPS_TOKEN` or `AZURE_DEVOPS_PAT` | |
+
+Without `GITHUB_TOKEN`, public GitHub issues can be read but not changed. If more than one provider is configured, choose one with `--provider` or `WORK_SDK_PROVIDER`. `WORK_SDK_READ_ONLY=1` disables every write.
+
+## Commands [#commands]
+
+```bash
+npx work-sdk list --state open --label bug --limit 20
+npx work-sdk get 123
+npx work-sdk create --title "Retry failed webhooks" --label reliability
+npx work-sdk update 123 --state completed
+npx work-sdk comment 123 --body-file notes.md
+```
+
+`--label` and `--assignee` replace the whole set on `update`; the diff shows the values before and after. `npx work-sdk --help` lists every option.
+
+## Confirm a write [#confirm]
+
+A write prints its diff and then waits for an answer at the prompt. Without a terminal, or with `--json`, it stops there with exit code 3. Pass `--yes` to apply it.
+
+Someone can edit the item between a preview and the run with `--yes`. To apply exactly what was previewed, add the revision that the preview printed:
+
+```bash
+npx work-sdk update 123 --title "New title" --json
+npx work-sdk update 123 --title "New title" --yes --expect-revision <revision>
+```
+
+The second command fails with exit code 4 if the item changed in between.
+
+## Retry safely [#retry]
+
+`--idempotency-key` stores a receipt on this machine. A later run with the same key and the same content returns that receipt and sends nothing. The files are in `~/.local/state/work-sdk`, or in `WORK_SDK_STATE_DIR`, and contain the item content but no credential. The key does not protect runs on different machines; use the library with a shared [idempotency store](/docs/concepts/safe-writes) for that.
+
+## Exit codes [#exit-codes]
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done |
+| 1 | The provider or the network failed |
+| 2 | Wrong usage or configuration |
+| 3 | Not confirmed, nothing written |
+| 4 | Conflict, nothing written |
+| 5 | Outcome unknown: check the item before trying again |
+
+With `--json`, results and errors are one JSON document on stdout.

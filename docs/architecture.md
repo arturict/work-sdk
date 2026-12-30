@@ -51,6 +51,8 @@ The v0.x line publishes one zero-runtime-dependency package with stable subpath 
 - `work-sdk/azure-devops` — Azure DevOps Boards adapter
 - `work-sdk/testing` — fixtures and adapter testing utilities
 
+The `work-sdk` command is a separate build in `dist/cli`. It bundles its own copy of the library code it uses, has no subpath export, and cannot add anything to the chunks the library entry points load.
+
 This gives users one installation while keeping provider code tree-shakeable and independently testable. The subpaths can become separate packages in a future major version if ecosystem scale warrants it.
 
 ## Internal layering
