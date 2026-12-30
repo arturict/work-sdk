@@ -6,11 +6,12 @@ import {
   WorkValidationError,
 } from "./errors.js";
 import { httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, type WorkFetch } from "./http.js";
-import { fingerprint, requiredOption } from "./internal.js";
+import { cursorNumber, fingerprint, pageLimit, requiredOption } from "./internal.js";
 import { gitlabKind, gitlabState } from "./mapping.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
+  ListCommentsInput,
   ListWorkItemsInput,
   UpdateWorkItemInput,
   WorkAdapter,
@@ -148,6 +149,7 @@ function mapIssue(value: GitLabIssue, project: string): WorkItem {
 }
 
 function mapNote(value: GitLabNote): WorkComment {
+  requireFields("gitlab", "GitLab", value, ["id", "body", "created_at"]);
   return {
     id: String(value.id),
     body: value.body,
@@ -390,6 +392,7 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
       create: true,
       update: true,
       comments: true,
+      listComments: true,
       labels: true,
       multipleAssignees: options.multipleAssignees ?? false,
       priorities: false,
@@ -499,7 +502,27 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
         body: JSON.stringify({ body: input.body }),
         ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
       });
-      return mapNote(requireFields("gitlab", "GitLab", body, ["id", "created_at"]) as GitLabNote);
+      return mapNote({ body: input.body, ...requireFields("gitlab", "GitLab", body, ["id", "created_at"]) } as GitLabNote);
+    },
+
+    async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
+      throwIfAborted(callOptions?.signal);
+      const params = new URLSearchParams({
+        sort: "desc",
+        order_by: "created_at",
+        activity_filter: "only_comments",
+        per_page: String(pageLimit(input.limit, 30, "gitlab")),
+        page: String(input.cursor ? cursorNumber(input.cursor, "gitlab:comments:", "gitlab") : 1),
+      });
+      const { body, response } = await request<GitLabNote[]>(`${projectPath}/issues/${encodeURIComponent(id)}/notes?${params}`, {
+        ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+      });
+      const next = nextPage(response);
+      return {
+        // Older servers ignore the filter and mix in notes such as "changed the description".
+        items: requireList("gitlab", "GitLab", body).filter((note) => !note.system).map(mapNote),
+        ...(next ? { nextCursor: `gitlab:comments:${next}` } : {}),
+      };
     },
   };
 }

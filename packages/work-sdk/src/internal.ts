@@ -44,6 +44,37 @@ export function assertLimit(limit: number | undefined): void {
   }
 }
 
+/** Applies the default page size of an adapter and rejects sizes outside the portable range. */
+export function pageLimit(limit: number | undefined, fallback: number, provider: WorkProvider): number {
+  const size = limit ?? fallback;
+  if (!Number.isInteger(size) || size < 1 || size > 100) throw new WorkValidationError("limit must be between 1 and 100", { provider });
+  return size;
+}
+
+/** Reads the number after a cursor prefix, so that a cursor of another list or provider is rejected. */
+export function cursorNumber(cursor: string, prefix: string, provider: WorkProvider): number {
+  const value = cursor.startsWith(prefix) ? cursor.slice(prefix.length) : "";
+  if (!/^\d{1,9}$/.test(value)) throw new WorkValidationError("Invalid comment cursor", { provider, details: { cursor } });
+  return Number(value);
+}
+
+/**
+ * Trackers rewrite harmless details of a comment: line endings, trailing spaces, the bullet character, and
+ * backslash escapes. Everything else counts as a different text.
+ */
+function commentText(body: string): string {
+  return body
+    .replace(/\r\n?/g, "\n")
+    .replace(/[^\S\n]+$/gm, "")
+    .replace(/^([^\S\n]*)[*+](?=[^\S\n])/gm, "$1-")
+    .replace(/\\([!-/:-@[-`{-~])/g, "$1")
+    .trim();
+}
+
+export function sameComment(left: string, right: string): boolean {
+  return commentText(left) === commentText(right);
+}
+
 /** Validates a required adapter option and returns its trimmed string form. */
 export function requiredOption(value: string | number, field: string, provider: WorkProvider): string {
   const normalized = String(value).trim();

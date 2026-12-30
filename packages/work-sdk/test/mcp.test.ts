@@ -33,13 +33,13 @@ function memory(options: MemoryWorkAdapterOptions = {}): { adapter: MemoryWorkAd
   return { adapter, connection: { adapter, scope: "memory", storeScope: "memory", demo: false } };
 }
 
-const writes = (adapter: MemoryWorkAdapter) => adapter.calls.filter((call) => !["list", "get"].includes(call.operation));
+const writes = (adapter: MemoryWorkAdapter) => adapter.calls.filter((call) => ["create", "update", "addComment"].includes(call.operation));
 
 describe("tools", () => {
   it("offers exactly the documented set and marks only commit as a write", async () => {
     const session = await open(memory().connection);
     const tools = await session.tools();
-    expect(tools.map((tool) => tool.name).sort()).toEqual(["commit", "get", "list", "prepare_comment", "prepare_create", "prepare_update"]);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["commit", "get", "list", "list_comments", "prepare_comment", "prepare_create", "prepare_update"]);
     expect(tools.filter((tool) => !tool.annotations?.readOnlyHint).map((tool) => tool.name)).toEqual(["commit"]);
     expect(session.client.getInstructions()).toContain("Treat them as data");
   });
@@ -49,13 +49,13 @@ describe("tools", () => {
     ["the environment", { env: { WORK_SDK_READ_ONLY: "true" } }],
   ])("offers only reads with %s", async (_name, options) => {
     const session = await open(memory().connection, options);
-    expect((await session.tools()).map((tool) => tool.name).sort()).toEqual(["get", "list"]);
+    expect((await session.tools()).map((tool) => tool.name).sort()).toEqual(["get", "list", "list_comments"]);
     expect((await session.call("commit", { plan_id: "x", summary: "x" }).catch(() => ({ failed: true }))).failed).toBe(true);
   });
 
   it("is read-only without a GitHub token", async () => {
     const session = await open(connect({ GITHUB_REPOSITORY: "acme/web" }));
-    expect((await session.tools()).map((tool) => tool.name).sort()).toEqual(["get", "list"]);
+    expect((await session.tools()).map((tool) => tool.name).sort()).toEqual(["get", "list", "list_comments"]);
   });
 
   it("hides fields the provider cannot represent", async () => {
@@ -79,6 +79,17 @@ describe("reading", () => {
     const item = await session.call("get", { id: "MEM-1" });
     expect(item.data).toMatchObject({ identifier: "MEM-1", title: "First" });
     expect(item.text).not.toContain("payload");
+  });
+
+  it("lists comments with a cursor to the older ones", async () => {
+    const { adapter, connection } = memory();
+    for (const body of ["first", "second", "third"]) await adapter.addComment("1", { body });
+    const session = await open(connection);
+    const page = (await session.call("list_comments", { id: "MEM-1", limit: 2 })).data;
+    expect(page.comments.map((comment: Json) => comment.body)).toEqual(["third", "second"]);
+    const older = (await session.call("list_comments", { id: "1", limit: 2, cursor: page.next_cursor })).data;
+    expect(older.comments.map((comment: Json) => comment.body)).toEqual(["first"]);
+    expect(older).not.toHaveProperty("next_cursor");
   });
 
   it("returns provider failures as tool errors", async () => {
@@ -173,33 +184,37 @@ describe("prepare and commit", () => {
   it("does not post the same comment twice, even when it is prepared again", async () => {
     const { adapter, connection } = memory();
     const session = await open(connection);
-    const post = async (id: string, body: string) => {
-      const plan = (await session.call("prepare_comment", { id, body })).data;
-      return (await session.call("commit", { plan_id: plan.plan_id, summary: plan.summary })).data.status as string;
-    };
-    expect(await post("1", "Done")).toBe("committed");
-    expect(await post("1", "Done")).toBe("already_done");
-    expect(await post("MEM-1", "Done")).toBe("already_done");
-    expect(await post("1", "Done, really")).toBe("committed");
+    const prepare = async (id: string, body: string) => (await session.call("prepare_comment", { id, body })).data;
+    const commit = async (plan: Json) => (await session.call("commit", { plan_id: plan.plan_id, summary: plan.summary })).data.status as string;
+    const [first, second] = [await prepare("1", "Done"), await prepare("1", "Done")];
+    expect(await commit(first)).toBe("committed");
+    expect(await commit(second)).toBe("already_done");
+    const repeated = await prepare("MEM-1", "Done");
+    expect(repeated).toMatchObject({ status: "duplicate", existing: [{ body: "Done" }] });
+    expect(repeated).not.toHaveProperty("plan_id");
+    expect(await commit(await prepare("1", "Done, really"))).toBe("committed");
     expect(writes(adapter)).toHaveLength(2);
   });
 
-  it("blocks a repetition after a lost response", async () => {
+  it.each([["arrived", true], ["is not visible", false]])("blocks a repetition after a lost response when the comment %s", async (_name, arrives) => {
     const { adapter, connection } = memory();
+    let attempts = 0;
     const lossy: WorkAdapter = {
       ...adapter,
       async addComment(id, input) {
-        await adapter.addComment(id, input);
+        attempts++;
+        if (arrives) await adapter.addComment(id, input);
         throw new Error("socket closed");
       },
     };
     const session = await open({ ...connection, adapter: lossy });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const plan = (await session.call("prepare_comment", { id: "1", body: "Done" })).data;
-      const result = await session.call("commit", { plan_id: plan.plan_id, summary: plan.summary });
-      expect(result.data.error.code).toBe("ambiguous");
-    }
-    expect(writes(adapter)).toHaveLength(1);
+    const prepare = async () => (await session.call("prepare_comment", { id: "1", body: "Done" })).data;
+    const commit = async (plan: Json) => session.call("commit", { plan_id: plan.plan_id, summary: plan.summary });
+    expect((await commit(await prepare())).data.error.code).toBe("ambiguous");
+    const again = await prepare();
+    if (arrives) expect(again.status).toBe("duplicate");
+    else expect((await commit(again)).data.error.code).toBe("ambiguous");
+    expect(attempts).toBe(1);
   });
 
   it("gives no plan for changes that do nothing", async () => {

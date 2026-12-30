@@ -5,7 +5,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { assertLimit, assertNonEmpty, changeId, fingerprint, stableStringify, withoutUndefined } from "./internal.js";
+import { assertLimit, assertNonEmpty, changeId, fingerprint, sameComment, stableStringify, withoutUndefined } from "./internal.js";
 import { MemoryIdempotencyStore } from "./store.js";
 import type {
   AddCommentInput,
@@ -13,7 +13,9 @@ import type {
   CommitResult,
   CommitResultFor,
   CreateWorkItemInput,
+  ListCommentsInput,
   ListWorkItemsInput,
+  PrepareCommentOptions,
   PreparedWorkChange,
   PreparedCommentWorkChange,
   PreparedCreateWorkChange,
@@ -23,6 +25,7 @@ import type {
   WorkCapabilities,
   WorkChangeField,
   WorkClientOptions,
+  WorkComment,
   WorkItem,
   WorkPage,
   WorkProvider,
@@ -34,9 +37,11 @@ export interface WorkClient {
   readonly capabilities: WorkCapabilities;
   list(input?: ListWorkItemsInput, options?: { signal?: AbortSignal }): Promise<WorkPage<WorkItem>>;
   get(id: string, options?: { signal?: AbortSignal }): Promise<WorkItem>;
+  /** Lists the comments of an item, newest first. Check `capabilities.listComments` for custom adapters. */
+  listComments(id: string, input?: ListCommentsInput, options?: { signal?: AbortSignal }): Promise<WorkPage<WorkComment>>;
   prepareCreate(input: CreateWorkItemInput): Promise<PreparedCreateWorkChange>;
   prepareUpdate(id: string, input: UpdateWorkItemInput, options?: { signal?: AbortSignal }): Promise<PreparedUpdateWorkChange>;
-  prepareComment(id: string, input: AddCommentInput, options?: { signal?: AbortSignal }): Promise<PreparedCommentWorkChange>;
+  prepareComment(id: string, input: AddCommentInput, options?: PrepareCommentOptions): Promise<PreparedCommentWorkChange>;
   commit<TChange extends PreparedWorkChange>(
     change: TChange,
     options?: CommitOptions,
@@ -104,6 +109,38 @@ function warningsFor(adapter: WorkAdapter, input: CreateWorkItemInput | UpdateWo
   return warnings;
 }
 
+const RECENT_COMMENTS = 100;
+
+/** Reads at most two pages: GitHub's newest page can hold a single comment, and the one before it is full. */
+async function identicalComments(
+  list: (input: ListCommentsInput) => Promise<WorkPage<WorkComment>>,
+  body: string,
+): Promise<WorkComment[]> {
+  const recent: WorkComment[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 2 && recent.length < RECENT_COMMENTS; page++) {
+    const result = await list({ limit: RECENT_COMMENTS, ...(cursor === undefined ? {} : { cursor }) });
+    recent.push(...result.items);
+    cursor = result.nextCursor;
+    if (cursor === undefined) break;
+  }
+  return recent.filter((comment) => sameComment(comment.body, body)).map(({ raw: _raw, ...comment }) => {
+    if (!comment.author) return comment;
+    const { raw: _rawAuthor, ...author } = comment.author;
+    return { ...comment, author };
+  });
+}
+
+function duplicateWarning(item: WorkItem, [newest]: readonly WorkComment[]): WorkWarning[] {
+  if (!newest) return [];
+  const author = newest.author ? ` by ${newest.author.displayName}` : "";
+  return [{
+    code: "possible_duplicate",
+    field: "comment",
+    message: `${item.identifier} already has this comment${author}, posted ${newest.createdAt}${newest.url ? `: ${newest.url}` : ""}`,
+  }];
+}
+
 type UnsignedPreparedWorkChange = PreparedWorkChange extends infer T
   ? T extends PreparedWorkChange ? Omit<T, "id" | "preparedAt" | "fingerprint"> : never
   : never;
@@ -121,11 +158,28 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
   const store = options.idempotencyStore ?? new MemoryIdempotencyStore();
   const now = options.now ?? (() => new Date());
   const idempotencyLocks = new Map<string, Promise<void>>();
+  const listsComments = adapter.listComments !== undefined && adapter.capabilities.listComments !== false;
+
+  const listComments: WorkClient["listComments"] = async (id, input = {}, callOptions) => {
+    if (!listsComments) throw new WorkUnsupportedError(`${adapter.provider} does not support listing comments`, { provider: adapter.provider });
+    assertNonEmpty(id, "id");
+    assertLimit(input.limit);
+    return adapter.listComments!(id, input, callOptions);
+  };
+
+  const rejectWarnings = (warnings: readonly WorkWarning[]): void => {
+    if (!warnings.length) return;
+    throw new WorkUnsupportedError("Prepared change contains warnings; inspect them and pass acceptWarnings: true to commit explicitly", {
+      provider: adapter.provider,
+      details: { warnings },
+    });
+  };
 
   return {
     provider: adapter.provider,
     capabilities: Object.freeze({
       ...adapter.capabilities,
+      listComments: listsComments,
       concurrency: Object.freeze({ ...adapter.capabilities.concurrency }),
     }),
 
@@ -138,6 +192,8 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       assertNonEmpty(id, "id");
       return adapter.get(id, callOptions);
     },
+
+    listComments,
 
     async prepareCreate(input) {
       if (!adapter.capabilities.create) throw new WorkUnsupportedError(`${adapter.provider} does not support creating items`, { provider: adapter.provider });
@@ -183,7 +239,9 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       assertNonEmpty(id, "id");
       assertNonEmpty(input.body, "body");
       const comment = structuredClone(input);
-      const current = await adapter.get(id, callOptions);
+      const { checkDuplicates = false, ...readOptions } = callOptions ?? {};
+      const current = await adapter.get(id, readOptions);
+      const duplicates = checkDuplicates ? await identicalComments((page) => listComments(id, page, readOptions), comment.body) : undefined;
       return prepared({
         action: "comment",
         provider: adapter.provider,
@@ -191,7 +249,8 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
         input: comment,
         current,
         changes: [{ field: "comment", before: undefined, after: comment.body }],
-        warnings: [],
+        warnings: duplicateWarning(current, duplicates ?? []),
+        ...(duplicates ? { duplicates } : {}),
         summary: `Comment on ${current.identifier}`,
         expectedRevision: current.revision,
       }, now());
@@ -214,12 +273,9 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       if (fingerprint(unsigned) !== suppliedFingerprint) {
         throw new WorkValidationError("Prepared change was modified after preparation");
       }
-      if (change.warnings.length > 0 && !commitOptions.acceptWarnings) {
-        throw new WorkUnsupportedError("Prepared change contains warnings; inspect them and pass acceptWarnings: true to commit explicitly", {
-          provider: adapter.provider,
-          details: { warnings: change.warnings },
-        });
-      }
+      const pending = commitOptions.acceptWarnings ? [] : change.warnings;
+      const duplicate = (warning: WorkWarning): boolean => warning.code === "possible_duplicate";
+      rejectWarnings(pending.filter((warning) => !duplicate(warning)));
       const key = commitOptions.idempotencyKey;
       const requestBinding = intentFingerprint(change);
       let storeKey: string | undefined;
@@ -281,6 +337,8 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
         let comment;
         let mutationStarted = false;
         try {
+          // The identical comment may be the one this very key posted, so the receipt was looked up first.
+          rejectWarnings(pending);
           if (change.action === "create") {
             mutationStarted = true;
             item = await adapter.create(change.input, commitOptions.signal ? { signal: commitOptions.signal } : {});

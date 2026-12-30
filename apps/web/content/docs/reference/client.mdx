@@ -53,13 +53,30 @@ Returns an opaque provider cursor. Never construct or parse cursors; pass `nextC
 
 `assignee` takes the writable user reference that the provider exposes as `WorkUser.id`: a GitHub login, a numeric GitLab user ID, a Linear user ID, a Jira account ID, or an Azure DevOps identity.
 
+### `listComments(id, input?, options?)`
+
+```ts
+listComments(id: string, input?: {
+  limit?: number; cursor?: string;
+}, options?: { signal?: AbortSignal }): Promise<WorkPage<WorkComment>>
+```
+
+Returns comments newest first. A page can hold fewer comments than `limit` and still have a `nextCursor`, for example on GitHub, whose newest page is rarely full. All five providers support it. A custom adapter without `listComments` throws `WorkUnsupportedError`; `capabilities.listComments` tells you before.
+
 ## Prepare methods [#prepare]
 
 - `prepareCreate(input)` — Plan a new item without writing it.
 - `prepareUpdate(id, input, options?)` — Read current state and calculate a changed-field diff.
-- `prepareComment(id, input, options?)` — Read the target and plan a comment.
+- `prepareComment(id, input, options?)` — Read the target and plan a comment. With `checkDuplicates: true` it also reads about the last 100 comments.
 
 Create plans do not have an expected revision. Update and comment plans capture the current item and opaque revision.
+
+```ts title="duplicates.ts"
+const change = await work.prepareComment("123", { body }, { checkDuplicates: true });
+if (change.duplicates?.length) return change.duplicates[0].url; // already there
+```
+
+A comment with the same text adds a `possible_duplicate` warning, so `commit` needs `acceptWarnings: true` to post it again. A commit with an idempotency key looks up the key first and returns the stored receipt if that key posted the comment. The check ignores line endings, trailing spaces, the bullet character, and backslash escapes, which trackers rewrite. It costs a few more requests and cannot replace a key: two processes that check at the same moment both find nothing.
 
 Fields set to `undefined` are treated as absent: they never appear in `input` or `changes`, and an update that contains only undefined fields is rejected with `WorkValidationError`.
 

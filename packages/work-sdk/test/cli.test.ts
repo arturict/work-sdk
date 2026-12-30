@@ -40,21 +40,25 @@ function fakeGitHub() {
     labels: [], assignees: [],
   };
   const writes: string[] = [];
-  const control = { loseNextWrite: false, issue, writes };
+  const comments: Array<Record<string, unknown>> = [];
+  const control = { loseNextWrite: false, issue, writes, comments };
   const fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = String(input);
     const method = init.method ?? "GET";
     if (method !== "GET") {
       writes.push(`${method} ${new URL(url).pathname}`);
       if (method === "PATCH") Object.assign(issue, JSON.parse(String(init.body)), { updated_at: "2026-01-02T00:00:00Z" });
+      const comment = { id: 77 + comments.length, body: JSON.parse(String(init.body)).body, created_at: "2026-01-02T00:00:00Z" };
+      if (url.endsWith("/comments")) comments.push(comment);
       if (control.loseNextWrite) {
         control.loseNextWrite = false;
         throw new TypeError("socket closed");
       }
       if (url.endsWith("/comments")) {
-        return Response.json({ id: 77, body: JSON.parse(String(init.body)).body, created_at: "2026-01-02T00:00:00Z" }, { status: 201 });
+        return Response.json(comment, { status: 201 });
       }
     }
+    if (url.includes("/comments?")) return Response.json(comments);
     return Response.json(url.includes("/issues?") ? [issue] : issue);
   };
   return { ...control, control, fetch };
@@ -170,6 +174,7 @@ describe("--idempotency-key", () => {
     const other = await run(command.map((part) => (part === "Deployed" ? "Different" : part)), io);
     expect(other.code).toBe(EXIT.conflict);
     // The same key in another repository is a different business event.
+    github.comments.length = 0;
     const elsewhere = await run(command, { ...io, env: { ...io.env, GITHUB_REPOSITORY: "acme/api" } });
     expect(elsewhere.json()).toMatchObject({ status: "committed" });
   });
@@ -207,6 +212,47 @@ describe("--idempotency-key", () => {
     expect(second.acquire("torn", "intent")).toEqual({ status: "in-flight" });
     if (claim.status === "acquired") first.abandon("k", claim.leaseId, "retryable");
     expect(second.acquire("k", "other intent").status).toBe("acquired");
+  });
+});
+
+describe("comments", () => {
+  it("prints comments and pages through them", async () => {
+    const github = fakeGitHub();
+    const io = { env: GITHUB, fetch: github.fetch };
+    expect((await run(["comments", "12"], io)).stdout).toBe("No comments.");
+    github.comments.push({ id: 1, body: "Old\u001b[2K", created_at: "2026-01-01T00:00:00Z" }, { id: 2, body: "New", created_at: "2026-01-02T00:00:00Z", user: { id: 1, login: "sam" } });
+    const shown = await run(["comments", "acme/web#12", "--limit", "5"], io);
+    expect(shown.stdout).toMatch(/^sam {2}2026-01-02T00:00:00Z\n {2}New\n\nUnknown author/);
+    expect(shown.stdout).not.toContain("\u001b");
+    const json = (await run(["comments", "12", "--json"], io)).json();
+    expect(json.items.map((comment: { id: string }) => comment.id)).toEqual(["2", "1"]);
+    expect(json.items[0]).not.toHaveProperty("raw");
+  });
+
+  it("does not repeat an existing comment without --accept-warnings", async () => {
+    const github = fakeGitHub();
+    const io = { env: GITHUB, fetch: github.fetch };
+    const command = ["comment", "12", "--body", "Deployed", "--yes"];
+    expect((await run(command, io)).code).toBe(EXIT.done);
+    const refused = await run([...command, "--json"], io);
+    expect(refused.code).toBe(EXIT.unconfirmed);
+    expect(refused.json()).toMatchObject({ warnings: [{ code: "possible_duplicate" }], duplicates: [{ id: "77" }] });
+    expect(github.writes).toHaveLength(1);
+    expect((await run([...command, "--accept-warnings"], io)).code).toBe(EXIT.done);
+    expect(github.writes).toHaveLength(2);
+  });
+
+  it("asks the key before the duplicate check, and frees a key that was refused", async () => {
+    const github = fakeGitHub();
+    const io = { env: { ...GITHUB, WORK_SDK_STATE_DIR: state }, fetch: github.fetch };
+    const command = (key: string) => ["comment", "12", "--body", "Deployed", "--yes", "--json", "--idempotency-key", key];
+    expect((await run(command("a"), io)).json().status).toBe("committed");
+    expect((await run(command("a"), io)).json().status).toBe("replayed");
+    const refused = await run(command("b"), io);
+    expect(refused).toMatchObject({ code: EXIT.unconfirmed });
+    expect(refused.json().status).toBe("unconfirmed");
+    expect((await run([...command("b"), "--accept-warnings"], io)).json().status).toBe("committed");
+    expect(github.writes).toHaveLength(2);
   });
 });
 

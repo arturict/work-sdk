@@ -1,5 +1,5 @@
 import { fingerprint } from "../internal.js";
-import type { CommitResult, PreparedWorkChange, WorkItem } from "../types.js";
+import type { CommitResult, PreparedWorkChange, WorkComment, WorkItem } from "../types.js";
 
 // Titles and comments are written by other people. Without this, terminal escape sequences or
 // bidirectional overrides inside them could repaint the very diff that is being approved.
@@ -86,6 +86,14 @@ export function renderItem(item: WorkItem): string {
     ...body,
     ...(item.description ? ["", safeText(item.description)] : []),
   ].join("\n");
+}
+
+export function renderComments(comments: readonly WorkComment[]): string {
+  if (!comments.length) return "No comments.";
+  return comments.map((comment) => [
+    `${safeText(comment.author?.displayName ?? "Unknown author").replaceAll("\n", " ")}  ${safeText(comment.createdAt)}${comment.url ? `  ${safeText(comment.url)}` : ""}`,
+    ...lines(comment.body).map((line) => `  ${line}`),
+  ].join("\n")).join("\n\n");
 }
 
 export function renderReceipt(result: CommitResult): string {

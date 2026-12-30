@@ -105,9 +105,27 @@ export function workAdapterContract(options: WorkAdapterContractOptions): void {
       expect(Date.parse(comment.createdAt)).not.toBeNaN();
     });
 
-    for (const operation of ["list", "get", "create", "update", "addComment"] as const) {
+    it("lists comments newest first, page by page", async () => {
+      const adapter = options.createAdapter();
+      if (!adapter.listComments || !adapter.capabilities.listComments) return;
+      const id = options.existingItem.id;
+      const posted = [await adapter.addComment(id, { body: "Contract A" }), await adapter.addComment(id, { body: "Contract B" })];
+      const read: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await adapter.listComments(id, { limit: 1, ...(cursor === undefined ? {} : { cursor }) });
+        expect(page.items.length).toBeLessThanOrEqual(1);
+        read.push(...page.items.map((comment) => comment.id));
+        cursor = page.nextCursor;
+      } while (cursor !== undefined);
+      expect(read.slice(0, 2)).toEqual([posted[1]!.id, posted[0]!.id]);
+      expect(new Set(read).size).toBe(read.length);
+    });
+
+    for (const operation of ["list", "get", "create", "update", "addComment", "listComments"] as const) {
       it(`${operation} honors an already-aborted signal`, async () => {
         const adapter = options.createAdapter();
+        if (operation === "listComments" && !adapter.listComments) return;
         const controller = new AbortController();
         controller.abort(new Error("contract abort"));
         const signal = controller.signal;
@@ -119,7 +137,9 @@ export function workAdapterContract(options: WorkAdapterContractOptions): void {
               ? adapter.create(createInput, { signal })
               : operation === "update"
                 ? adapter.update(options.existingItem.id, { title: "Nope" }, { signal })
-                : adapter.addComment(options.existingItem.id, { body: "Nope" }, { signal });
+                : operation === "addComment"
+                  ? adapter.addComment(options.existingItem.id, { body: "Nope" }, { signal })
+                  : adapter.listComments!(options.existingItem.id, {}, { signal });
         await expect(promise).rejects.toThrow("contract abort");
       });
     }

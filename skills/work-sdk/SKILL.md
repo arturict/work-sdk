@@ -42,6 +42,7 @@ Read:
 ```bash
 npx -y work-sdk list --state open --limit 20 --json
 npx -y work-sdk get 123 --json
+npx -y work-sdk comments 123 --json
 ```
 
 Write, always in two calls:
@@ -58,7 +59,7 @@ npx -y work-sdk update 123 --state completed --yes --expect-plan "$PLAN" --json
 
 - `--label` and `--assignee` on `update` replace the whole set. Read the item first and pass every value that should stay.
 - When a retry is possible, such as in a script or CI job, add `--idempotency-key` with a key taken from the event, for example `deploy-481-comment`. Never use a random value.
-- Do not add `--accept-warnings` on your own. A warning means that the provider ignores a field. Remove the field or ask the user.
+- Do not add `--accept-warnings` on your own. The warning `possible_duplicate` means that the same comment is already there: report its link instead of posting again. Any other warning means that the provider ignores a field: remove the field or ask the user.
 
 | Exit code | Meaning | What to do |
 | --- | --- | --- |
@@ -76,7 +77,7 @@ claude mcp add work-sdk -- npx -y work-sdk mcp
 codex mcp add work-sdk -- npx -y work-sdk mcp
 ```
 
-Add `--read-only` when no writes are needed. Read an item with `get` before you prepare an update of it. Call a prepare tool, check its `diff`, then call `commit` with the `plan_id` and the exact `summary` it returned. If the error code is `conflict`, somebody changed the item: read it with `get`, fold their change into yours, and prepare again. If it is `ambiguous`, stop and tell the user.
+Add `--read-only` when no writes are needed. Read an item with `get` before you prepare an update of it. Call a prepare tool, check its `diff`, then call `commit` with the `plan_id` and the exact `summary` it returned. If `prepare_comment` answers `duplicate`, the comment is already there: tell the user and do not reword it to get it through. If the error code is `conflict`, somebody changed the item: read it with `get`, fold their change into yours, and prepare again. If it is `ambiguous`, stop and tell the user.
 
 ## Library
 
@@ -98,6 +99,7 @@ const receipt = await work.commit(change, { idempotencyKey: "deploy:481:close:12
 ```
 
 - Other adapters: `work-sdk/gitlab`, `work-sdk/linear`, `work-sdk/jira`, `work-sdk/azure-devops`.
+- Comments: `work.listComments("123")` returns them newest first. `prepareComment(id, input, { checkDuplicates: true })` warns when a recent one has the same text.
 - Tests: `memoryWorkAdapter` from `work-sdk/testing` needs no network and no credentials.
 - Several processes: pass an `idempotencyStore` backed by a database. The default store only covers one process.
 - `WorkConflictError`: prepare again. `WorkAmbiguousCommitError`: check the provider before anything else.

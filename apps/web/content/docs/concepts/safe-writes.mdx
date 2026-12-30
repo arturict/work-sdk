@@ -72,7 +72,7 @@ Durability alone is insufficient. A store implemented as separate `get` and `set
 
 ## Warnings and approval [#warnings]
 
-Warnings describe lossy mappings, ambiguous values, unsupported fields, or provider limitations. Commit requires `acceptWarnings: true` when warnings exist, forcing the caller to acknowledge them explicitly.
+Warnings describe lossy mappings, ambiguous values, unsupported fields, provider limitations, or a comment that is already there. Commit requires `acceptWarnings: true` when warnings exist, forcing the caller to acknowledge them explicitly.
 
 <Callout type="warn">
 Acceptance means "the caller reviewed this risk." It does not make an impossible provider operation possible; an adapter can still reject invalid or unsupported input.

@@ -1,9 +1,9 @@
 import { WorkConflictError, WorkValidationError } from "./errors.js";
 import { httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, type WorkFetch } from "./http.js";
-import { fingerprint } from "./internal.js";
+import { cursorNumber, fingerprint, pageLimit } from "./internal.js";
 import { jiraKind, jiraPriority, jiraState } from "./mapping.js";
 import type {
-  AddCommentInput, CreateWorkItemInput, ListWorkItemsInput, UpdateWorkItemInput, WorkAdapter,
+  AddCommentInput, CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, UpdateWorkItemInput, WorkAdapter,
   WorkComment, WorkItem, WorkItemPriority, WorkItemState, WorkPage, WorkUser,
 } from "./types.js";
 
@@ -207,7 +207,7 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
   return {
     provider: "jira",
     capabilities: Object.freeze({
-      create: true, update: true, comments: true, labels: true, multipleAssignees: false,
+      create: true, update: true, comments: true, listComments: true, labels: true, multipleAssignees: false,
       priorities: true, parentLinks: true, states: true, customStates: true, search: true,
       optimisticConcurrency: true,
       concurrency: { update: "preflight", comment: "preflight" } as const,
@@ -298,6 +298,17 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
         method: "POST", body: JSON.stringify({ body: toAdf(input.body) }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
       });
       return mapComment(comment);
+    },
+    async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
+      throwIfAborted(callOptions?.signal);
+      const limit = pageLimit(input.limit, 50, "jira");
+      const start = input.cursor ? cursorNumber(input.cursor, "jira:comments:", "jira") : 0;
+      const data = await request<{ comments: JiraComment[]; total?: number }>(
+        `/rest/api/3/issue/${encodeURIComponent(id)}/comment?startAt=${start}&maxResults=${limit}&orderBy=-created`, { ...(callOptions?.signal ? { signal: callOptions.signal } : {}) },
+      );
+      const comments = requireList("jira", "Jira", data?.comments);
+      const next = start + comments.length;
+      return { items: comments.map(mapComment), ...(comments.length && next < (data.total ?? 0) ? { nextCursor: `jira:comments:${next}` } : {}) };
     },
   };
 }

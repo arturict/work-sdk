@@ -8,11 +8,11 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { providerFetch, requireFields, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
-import { fingerprint } from "./internal.js";
+import { providerFetch, requireFields, requireList, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
+import { fingerprint, pageLimit } from "./internal.js";
 import { linearPriority, linearState } from "./mapping.js";
 import type {
-  AddCommentInput, CreateWorkItemInput, ListWorkItemsInput, UpdateWorkItemInput, WorkAdapter,
+  AddCommentInput, CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, UpdateWorkItemInput, WorkAdapter,
   WorkComment, WorkItem, WorkItemKind, WorkItemPriority, WorkItemState, WorkPage, WorkUser,
 } from "./types.js";
 
@@ -45,6 +45,8 @@ const ISSUE_FIELDS = `
   project { id slugId name }
   parent { id }
 `;
+
+const COMMENT_FIELDS = "id body createdAt updatedAt url user { id name displayName email avatarUrl }";
 
 function mapUser(value: LinearUser): WorkUser {
   return {
@@ -228,7 +230,7 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
   return {
     provider: "linear",
     capabilities: Object.freeze({
-      create: Boolean(options.teamId), update: true, comments: true, labels: true, multipleAssignees: false,
+      create: Boolean(options.teamId), update: true, comments: true, listComments: true, labels: true, multipleAssignees: false,
       priorities: true, parentLinks: true, states: true, customStates: true, search: true,
       optimisticConcurrency: true,
       concurrency: { update: "preflight", comment: "preflight" } as const,
@@ -312,11 +314,25 @@ export function linearWorkAdapter(options: LinearWorkAdapterOptions): WorkAdapte
       throwIfAborted(callOptions?.signal);
       if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "linear" });
       const data = await graphql<{ commentCreate: { success: boolean; comment?: LinearComment | null } }>(
-        `mutation WorkSdkCommentCreate($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { id body createdAt updatedAt url user { id name displayName email avatarUrl } } } }`,
+        `mutation WorkSdkCommentCreate($input: CommentCreateInput!) { commentCreate(input: $input) { success comment { ${COMMENT_FIELDS} } } }`,
         { input: { issueId: id, body: input.body } }, callOptions?.signal,
       );
       if (!data.commentCreate.success || !data.commentCreate.comment) throw new WorkError("Linear did not create the comment", { code: "provider", provider: "linear" });
       return mapComment(data.commentCreate.comment);
+    },
+    async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
+      throwIfAborted(callOptions?.signal);
+      const first = pageLimit(input.limit, 50, "linear");
+      const data = await graphql<{ issue?: { comments: { nodes: LinearComment[]; pageInfo: { hasNextPage: boolean; endCursor?: string | null } } } | null }>(
+        `query WorkSdkComments($id: String!, $first: Int!, $after: String) { issue(id: $id) { comments(first: $first, after: $after, orderBy: createdAt) { nodes { ${COMMENT_FIELDS} } pageInfo { hasNextPage endCursor } } } }`,
+        { id, first, after: input.cursor ?? null }, callOptions?.signal,
+      );
+      if (!data.issue) throw new WorkNotFoundError(`Linear issue ${id} was not found`, { provider: "linear" });
+      const { nodes, pageInfo } = data.issue.comments;
+      return {
+        items: requireList("linear", "Linear", nodes).map(mapComment),
+        ...(pageInfo.hasNextPage && pageInfo.endCursor ? { nextCursor: pageInfo.endCursor } : {}),
+      };
     },
   };
 }

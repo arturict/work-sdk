@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { createWorkClient } from "../client.js";
-import { WorkConflictError, WorkValidationError } from "../errors.js";
+import { WorkConflictError, WorkUnsupportedError, WorkValidationError } from "../errors.js";
 import type {
-  CommitResult, CreateWorkItemInput, ListWorkItemsInput, PreparedCommentWorkChange, PreparedUpdateWorkChange, PreparedWorkChange, UpdateWorkItemInput,
+  CommitResult, CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, PreparedCommentWorkChange, PreparedUpdateWorkChange, PreparedWorkChange, UpdateWorkItemInput,
   WorkItemKind, WorkItemPriority, WorkItemState,
 } from "../types.js";
 import { type Connection, ConfigError, connect, isReadOnly, itemId, redactor } from "./connection.js";
@@ -12,7 +12,7 @@ import { EXIT, failure, type Outcome, UsageError } from "./failure.js";
 import { FileIdempotencyStore, stateDirectory } from "./file-store.js";
 import { HELP } from "./help.js";
 import type { CliIo } from "./io.js";
-import { leaksCredential, planCode, renderChange, renderItem, renderList, renderReceipt, withoutRaw } from "./render.js";
+import { leaksCredential, planCode, renderChange, renderComments, renderItem, renderList, renderReceipt, withoutRaw } from "./render.js";
 import { VERSION } from "./version.js";
 
 const STATES: readonly WorkItemState[] = ["backlog", "unstarted", "started", "completed", "canceled", "unknown"];
@@ -38,6 +38,7 @@ const FIELDS: Options = {
 const COMMANDS: Readonly<Record<string, { options: Options; id: boolean }>> = {
   list: { id: false, options: { state: text, assignee: text, label: many, query: text, project: text, limit: text, cursor: text } },
   get: { id: true, options: {} },
+  comments: { id: true, options: { limit: text, cursor: text } },
   create: { id: false, options: { ...FIELDS, ...WRITE, kind: text, project: text } },
   update: {
     id: true,
@@ -177,6 +178,7 @@ async function write(io: CliIo, flags: Flags, connection: Connection, change: Pr
     ...(change.expectedRevision === undefined ? {} : { revision: change.expectedRevision }),
     changes: change.changes,
     warnings: change.warnings,
+    ...(change.action === "comment" && change.duplicates ? { duplicates: change.duplicates } : {}),
   };
   const outcome = (code: number, status: WriteStatus, message: string, result?: CommitResult): Outcome => ({
     code,
@@ -191,8 +193,10 @@ async function write(io: CliIo, flags: Flags, connection: Connection, change: Pr
 
   let acceptWarnings = flags.on("accept-warnings");
   if (flags.on("yes")) {
-    if (change.warnings.length && !acceptWarnings) return outcome(EXIT.unconfirmed, "unconfirmed", `${diff}\n\n${confirmHint}`);
-    if (!json) io.stdout(diff);
+    // With a key, the identical comment can be the one this key posted earlier. The store knows, so ask it first.
+    const undecided = flags.text("idempotency-key") === undefined ? change.warnings : change.warnings.filter((warning) => warning.code !== "possible_duplicate");
+    if (undecided.length && !acceptWarnings) return outcome(EXIT.unconfirmed, "unconfirmed", `${diff}\n\n${confirmHint}`);
+    if (!json && (acceptWarnings || !change.warnings.length)) io.stdout(diff);
   } else {
     if (json || !io.confirm) return outcome(EXIT.unconfirmed, "unconfirmed", `${diff}\n\n${confirmHint}`);
     io.stdout(diff);
@@ -200,7 +204,13 @@ async function write(io: CliIo, flags: Flags, connection: Connection, change: Pr
     // The prompt appears below the warnings, so a yes covers them.
     acceptWarnings = true;
   }
-  const result = await commit(change, acceptWarnings);
+  let result: CommitResult;
+  try {
+    result = await commit(change, acceptWarnings);
+  } catch (error) {
+    if (change.warnings.length && !acceptWarnings && error instanceof WorkUnsupportedError) return outcome(EXIT.unconfirmed, "unconfirmed", `${diff}\n\n${confirmHint}`);
+    throw error;
+  }
   const note = connection.demo ? "\nDemo data lives in memory only and is gone when this command ends." : "";
   return outcome(EXIT.done, result.replayed ? "replayed" : "committed", `\n${renderReceipt(result)}${note}`, result);
 }
@@ -239,6 +249,11 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
     const item = await client.get(target, call());
     return { code: EXIT.done, json: withoutRaw(item), text: renderItem(item) };
   }
+  if (command === "comments") {
+    const page = await client.listComments(target, given<ListCommentsInput>({ limit: flags.integer("limit", 1, 100), cursor: flags.text("cursor") }), call());
+    const more = page.nextCursor ? `\n\nOlder comments: --cursor ${page.nextCursor}` : "";
+    return { code: EXIT.done, json: withoutRaw(page), text: `${renderComments(page.items)}${more}` };
+  }
 
   const blocked = isReadOnly(io.env) ? "WORK_SDK_READ_ONLY is set" : connection.readOnlyReason;
   if (blocked) throw new ConfigError(`Writing is disabled: ${blocked}`);
@@ -255,7 +270,7 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
     } else {
       const body = await longText(io, flags, "body");
       if (!body?.trim()) throw new UsageError("comment needs --body or --body-file");
-      prepare = (id) => client.prepareComment(id, { body }, call());
+      prepare = (id) => client.prepareComment(id, { body }, { ...call(), checkDuplicates: true });
     }
     const first = await prepare(target);
     // Linear accepts both ENG-123 and a UUID. One spelling per item keeps a repeated key recognizable.

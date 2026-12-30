@@ -8,12 +8,13 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { httpError, providerFetch, readBody, requireFields, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
-import { requiredOption, sameNames } from "./internal.js";
+import { httpError, providerFetch, readBody, requireFields, requireList, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
+import { pageLimit, requiredOption, sameNames } from "./internal.js";
 import { AZURE_KINDS, AZURE_PRIORITIES, AZURE_STATES, azureTags } from "./mapping.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
+  ListCommentsInput,
   ListWorkItemsInput,
   UpdateWorkItemInput,
   WorkAdapter,
@@ -353,7 +354,7 @@ export function azureDevOpsWorkAdapter(options: AzureDevOpsWorkAdapterOptions): 
   return {
     provider: "azure-devops",
     capabilities: Object.freeze({
-      create: true, update: true, comments: true, labels: true, multipleAssignees: false,
+      create: true, update: true, comments: true, listComments: true, labels: true, multipleAssignees: false,
       priorities: true, parentLinks: true, states: true, customStates: true, search: true,
       optimisticConcurrency: true,
       concurrency: { update: "atomic", comment: "preflight" } as const,
@@ -457,6 +458,20 @@ export function azureDevOpsWorkAdapter(options: AzureDevOpsWorkAdapterOptions): 
         method: "POST", body: JSON.stringify({ text: input.body }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
       });
       return mapComment(comment);
+    },
+
+    async listComments(id, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
+      throwIfAborted(callOptions?.signal);
+      const params = new URLSearchParams({ $top: String(pageLimit(input.limit, 30, "azure-devops")), order: "desc", "api-version": "7.1-preview.4" });
+      if (input.cursor) params.set("continuationToken", input.cursor);
+      mapWorkItem(await getRaw(id, callOptions?.signal), organization, project, states, kinds);
+      const page = await request<{ comments: AzureComment[]; continuationToken?: string }>(`/_apis/wit/workItems/${encodeURIComponent(id)}/comments?${params}`, {
+        ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+      });
+      return {
+        items: requireList("azure-devops", "Azure DevOps", page?.comments).map(mapComment),
+        ...(page.continuationToken ? { nextCursor: page.continuationToken } : {}),
+      };
     },
   };
 }

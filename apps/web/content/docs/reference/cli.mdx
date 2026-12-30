@@ -36,12 +36,13 @@ Without `GITHUB_TOKEN`, public GitHub issues can be read but not changed. If mor
 ```bash
 npx work-sdk list --state open --label bug --limit 20
 npx work-sdk get 123
+npx work-sdk comments 123 --limit 10
 npx work-sdk create --title "Retry failed webhooks" --label reliability
 npx work-sdk update 123 --state completed
 npx work-sdk comment 123 --body-file notes.md
 ```
 
-`--label` and `--assignee` replace the whole set on `update`; the diff shows the values before and after. `npx work-sdk --help` lists every option.
+`--label` and `--assignee` replace the whole set on `update`; the diff shows the values before and after. `comments` starts with the newest one. `npx work-sdk --help` lists every option.
 
 ## Confirm a write [#confirm]
 
@@ -56,6 +57,8 @@ npx work-sdk update 123 --title "New title" --yes --expect-plan "$PLAN"
 ```
 
 The second command fails with exit code 4 if the item changed in between, or if anything about the new content differs from the preview, for example an edited `--body-file`. `--expect-revision` checks only that the item is still at a revision you read earlier, and nothing about the new content.
+
+`comment` reads about the last 100 comments first. If one has the same text, the command shows it and stops with exit code 3. Add `--accept-warnings` to post it again on purpose. Harmless differences such as line endings do not count, a changed word does.
 
 A write is refused when its content contains the value of a configured credential, because the diff could not show it.
 
