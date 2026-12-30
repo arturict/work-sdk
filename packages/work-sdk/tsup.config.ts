@@ -9,6 +9,7 @@ export default defineConfig({
     "azure-devops": "src/azure-devops.ts",
     gitlab: "src/gitlab.ts",
     testing: "src/testing.ts",
+    webhooks: "src/webhooks.ts",
   },
   format: ["esm", "cjs"],
   // Share chunks in the CommonJS build too. Otherwise every entry bundles its own error classes and

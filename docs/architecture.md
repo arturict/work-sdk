@@ -49,6 +49,7 @@ The v0.x line publishes one zero-runtime-dependency package with stable subpath 
 - `work-sdk/linear` — Linear adapter
 - `work-sdk/jira` — Jira Cloud adapter
 - `work-sdk/azure-devops` — Azure DevOps Boards adapter
+- `work-sdk/webhooks` — webhook verification and one event type for the five providers
 - `work-sdk/testing` — fixtures and adapter testing utilities
 
 The `work-sdk` command is a separate build in `dist/cli`. It bundles its own copy of the library code it uses, has no subpath export, and cannot add anything to the chunks the library entry points load. `work-sdk mcp` uses the official MCP TypeScript SDK, which is a development dependency bundled into a chunk that only this command loads. An optional or peer dependency would have broken `npx work-sdk mcp`, and a normal one would have been installed for every library user. The price is that a fix in the MCP SDK needs a new release of this package. `THIRD_PARTY_NOTICES.md` carries the licenses, and the build fails when a bundled package is missing there.

@@ -218,6 +218,7 @@ test("documentation content is MDX-sourced with generated navigation, search, an
     "reference/cli",
     "reference/client",
     "reference/errors",
+    "reference/webhooks",
     "guides/mcp",
     "guides/agents",
     "guides/testing",
