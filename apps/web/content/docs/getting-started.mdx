@@ -85,7 +85,7 @@ A repeated successful idempotency key returns the stored receipt with `replayed:
 
 ## Production checklist [#production]
 
-- Use a durable `IdempotencyStore` with an atomic claim across processes.
+- Use a durable `IdempotencyStore` with an atomic claim across processes, such as [`FileIdempotencyStore`](/docs/reference/client#file-store) on a single machine.
 - Inspect every warning before setting `acceptWarnings: true`.
 - On `WorkConflictError`, discard the plan and prepare again.
 - On `WorkAmbiguousCommitError`, reconcile provider state before another write.

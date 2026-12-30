@@ -64,7 +64,15 @@ A write is refused when its content contains the value of a configured credentia
 
 ## Retry safely [#retry]
 
-`--idempotency-key` stores a receipt on this machine. A later run with the same key and the same content returns that receipt and sends nothing. The files are in `~/.local/state/work-sdk`, or in `WORK_SDK_STATE_DIR`, and contain the item content but no credential. The key does not protect runs on different machines; use the library with a shared [idempotency store](/docs/concepts/safe-writes) for that.
+`--idempotency-key` stores a receipt on this machine for 30 days. A later run with the same key and the same content reads the item again, returns the receipt, and sends nothing. Two runs at the same moment cannot both send. The key does not protect runs on different machines; use the library with a shared [idempotency store](/docs/concepts/safe-writes) for that.
+
+| System | Location |
+| --- | --- |
+| Linux | `$XDG_STATE_HOME/work-sdk` or `~/.local/state/work-sdk` |
+| macOS | `~/Library/Application Support/work-sdk` |
+| Windows | `%LOCALAPPDATA%\work-sdk` |
+
+`WORK_SDK_STATE_DIR` replaces the location. The files contain hashes of the key and the content, the id of the item, and the id, time, and link of a comment. They contain no titles, texts, or credentials.
 
 If the answer of the provider gets lost, the command looks for the comment on the item. When it is there, the run succeeds and the JSON output has `"recovered": true`. Otherwise, and always for `create` and `update`, it ends with exit code 5, and the key blocks further attempts. Look at the item. If nothing arrived, run the same command again with `--retry-unknown`.
 

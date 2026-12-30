@@ -102,7 +102,7 @@ const receipt = await work.commit(change, { idempotencyKey: "deploy:481:close:12
 - Other adapters: `work-sdk/gitlab`, `work-sdk/linear`, `work-sdk/jira`, `work-sdk/azure-devops`.
 - Comments: `work.listComments("123")` returns them newest first. `prepareComment(id, input, { checkDuplicates: true })` warns when a recent one has the same text.
 - Tests: `memoryWorkAdapter` from `work-sdk/testing` needs no network and no credentials.
-- Several processes: pass an `idempotencyStore` backed by a database. The default store only covers one process.
+- Several processes on one machine: `new FileIdempotencyStore({ scope: "github:acme/web" })` from `work-sdk/file-store` as `idempotencyStore`. Several machines: a store backed by a database. The default store only covers one client.
 - `WorkConflictError`: prepare again. `WorkAmbiguousCommitError`: check the provider before anything else, for a comment with `work.reconcileComment(change, { idempotencyKey })`. Any other error of `commit` means that nothing was written.
 
 Full documentation: https://work-sdk.vercel.app/docs

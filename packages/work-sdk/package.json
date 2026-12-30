@@ -109,6 +109,16 @@
         "default": "./dist/gitlab.cjs"
       }
     },
+    "./file-store": {
+      "import": {
+        "types": "./dist/file-store.d.ts",
+        "default": "./dist/file-store.js"
+      },
+      "require": {
+        "types": "./dist/file-store.d.cts",
+        "default": "./dist/file-store.cjs"
+      }
+    },
     "./testing": {
       "import": {
         "types": "./dist/testing.d.ts",

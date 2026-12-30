@@ -235,9 +235,19 @@ export interface WorkAdapter {
   listComments?(id: string, input?: ListCommentsInput, options?: { signal?: AbortSignal }): Promise<WorkPage<WorkComment>>;
 }
 
+/** What a store has to remember about a finished write if it does not want to keep the content of the item. */
+export interface CommitReference {
+  action: WorkAction;
+  itemId: string;
+  committedAt: string;
+  comment?: Pick<WorkComment, "id" | "createdAt" | "url">;
+}
+
 export type IdempotencyAcquireResult =
   | { status: "acquired"; leaseId: string }
   | { status: "completed"; result: CommitResult }
+  /** Completed as well. The client reads the item again to build the receipt. */
+  | { status: "recorded"; reference: CommitReference }
   | { status: "in-flight" }
   | { status: "ambiguous" }
   | { status: "conflict" };

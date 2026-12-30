@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { createWorkClient } from "../client.js";
 import { WorkConflictError, WorkUnsupportedError, WorkValidationError } from "../errors.js";
+import { defaultStateDirectory, FileIdempotencyStore } from "../file-store.js";
 import type {
   CommitResult, CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, PreparedCommentWorkChange, PreparedUpdateWorkChange, PreparedWorkChange, UpdateWorkItemInput,
   WorkItemKind, WorkItemPriority, WorkItemState,
@@ -10,7 +11,6 @@ import { type Committed, commitOrReconcile } from "./commit.js";
 import { type Connection, ConfigError, connect, isReadOnly, itemId, redactor } from "./connection.js";
 import { doctor, renderDoctor } from "./doctor.js";
 import { EXIT, failure, type Outcome, UsageError } from "./failure.js";
-import { FileIdempotencyStore, stateDirectory } from "./file-store.js";
 import { HELP } from "./help.js";
 import type { CliIo } from "./io.js";
 import { leaksCredential, planCode, renderChange, renderComments, renderItem, renderList, renderReceipt, withoutRaw } from "./render.js";
@@ -238,7 +238,7 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
   if (flags.on("retry-unknown") && key === undefined) throw new UsageError("--retry-unknown needs the --idempotency-key of the earlier run");
   const client = createWorkClient({
     adapter: connection.adapter,
-    ...(key !== undefined && !connection.demo ? { idempotencyStore: new FileIdempotencyStore(stateDirectory(io.env), connection.storeScope) } : {}),
+    ...(key !== undefined && !connection.demo ? { idempotencyStore: new FileIdempotencyStore({ directory: defaultStateDirectory(io.env), scope: connection.storeScope }) } : {}),
   });
   const call = () => ({ signal: AbortSignal.timeout(timeoutMs) });
 

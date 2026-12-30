@@ -8,6 +8,7 @@ export default defineConfig({
     jira: "src/jira.ts",
     "azure-devops": "src/azure-devops.ts",
     gitlab: "src/gitlab.ts",
+    "file-store": "src/file-store.ts",
     testing: "src/testing.ts",
     webhooks: "src/webhooks.ts",
   },

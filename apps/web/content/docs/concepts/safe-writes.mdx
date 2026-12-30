@@ -59,7 +59,7 @@ Every `WorkError` also carries a stable machine-readable `code` (`WorkErrorCode`
 
 ## Idempotency [#idempotency]
 
-The default memory store atomically coordinates retries of one client. Two clients in the same process share keys only if you pass both the same store. Serverless, clustered, and job systems must supply a durable store with an atomic claim. Keys should identify the business event and its repository or project, for example `acme/web:deploy-481:comment`, not the attempt. Work SDK binds each key to the normalized provider, action, target, and input.
+The default memory store atomically coordinates retries of one client. Two clients in the same process share keys only if you pass both the same store. [`FileIdempotencyStore`](/docs/reference/client#file-store) covers several processes on one machine. Serverless and clustered systems must supply a durable store with an atomic claim. Keys should identify the business event and its repository or project, for example `acme/web:deploy-481:comment`, not the attempt. Work SDK binds each key to the normalized provider, action, target, and input.
 
 - **Same key + completed intent** — Return the stored receipt with `replayed: true`.
 - **Same key + active intent** — Fail with `WorkInFlightError`; do not start a second write.

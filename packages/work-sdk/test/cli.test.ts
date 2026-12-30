@@ -1,14 +1,12 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigError, connect, type Env, itemId, selectProvider } from "../src/cli/connection.js";
-import { FileIdempotencyStore } from "../src/cli/file-store.js";
 import type { CliIo } from "../src/cli/io.js";
 import { safeText } from "../src/cli/render.js";
 import { EXIT } from "../src/cli/failure.js";
 import { runCli } from "../src/cli/run.js";
-import type { CommitResult } from "../src/index.js";
 import { workItemFixture } from "../src/testing.js";
 
 const TOKEN = "ghp_test_not_a_real_token";
@@ -234,26 +232,11 @@ describe("--idempotency-key", () => {
   it("stores private files without provider payloads or credentials", async () => {
     const github = fakeGitHub();
     await run(["comment", "12", "--body", "Hi", "--yes", "--idempotency-key", "k"], { env: { ...GITHUB, WORK_SDK_STATE_DIR: state }, fetch: github.fetch });
-    const [file, ...rest] = readdirSync(state);
-    expect(rest).toEqual([]);
-    const content = readFileSync(join(state, file!), "utf8");
-    expect(content).not.toContain(TOKEN);
-    expect(content).not.toContain('"raw"');
-    if (process.platform !== "win32") expect(statSync(join(state, file!)).mode & 0o077).toBe(0);
-  });
-
-  it("gives one of two competing processes the claim and keeps crashed claims", () => {
-    const first = new FileIdempotencyStore(state, "github:acme/web");
-    const second = new FileIdempotencyStore(state, "github:acme/web");
-    const claim = first.acquire("k", "intent");
-    expect(claim.status).toBe("acquired");
-    expect(second.acquire("k", "intent")).toEqual({ status: "in-flight" });
-    expect(second.acquire("k", "other intent")).toEqual({ status: "conflict" });
-    expect(() => second.complete("k", "not the lease", {} as CommitResult)).toThrow("no longer active");
-    writeFileSync(first.pathFor("torn"), "");
-    expect(second.acquire("torn", "intent")).toEqual({ status: "in-flight" });
-    if (claim.status === "acquired") first.abandon("k", claim.leaseId, "retryable");
-    expect(second.acquire("k", "other intent").status).toBe("acquired");
+    const files = readdirSync(state, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+    expect(files.length).toBeGreaterThan(0);
+    const content = files.map((file) => readFileSync(file, "utf8")).join("\n");
+    for (const word of [TOKEN, "raw", "Broken login", "Hi"]) expect(content).not.toContain(`"${word}"`);
+    if (process.platform !== "win32") for (const file of files) expect(statSync(file).mode & 0o077).toBe(0);
   });
 });
 

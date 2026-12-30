@@ -26,7 +26,26 @@ const triage = createWorkClient({ adapter: webRepository, idempotencyStore });
 const deploys = createWorkClient({ adapter: webRepository, idempotencyStore });
 ```
 
-The client adds only the provider name to a key. Use one store per repository or project, or put its name into the key.
+### `FileIdempotencyStore` [#file-store]
+
+For several processes on one machine, and to keep keys over a restart:
+
+```ts
+import { FileIdempotencyStore } from "work-sdk/file-store";
+
+const work = createWorkClient({
+  adapter,
+  idempotencyStore: new FileIdempotencyStore({ scope: "github:acme/web" }),
+});
+```
+
+- `scope` names the tracker and repository or project. The same key in another scope is a different key.
+- `directory` defaults to the [state directory of the system](/docs/reference/cli#retry) or `WORK_SDK_STATE_DIR`. It has to be on a local disk, because network file systems do not all guarantee an atomic claim.
+- `expiresAfterMs` is the time a key is remembered, at most and by default 30 days. After that the same key writes again, also when its outcome was unknown. The files are deleted within 60 days.
+
+It stores hashes and ids, but no titles, texts, or credentials. A replayed receipt therefore contains the item as it is now, and `commit` needs to read it. If a process dies during a write, its key becomes ambiguous: at once for other processes on the same machine, and after 15 minutes in every case.
+
+The client adds only the provider name to a key. Use one `MemoryIdempotencyStore` per repository or project, or put its name into the key.
 
 ## Read methods [#reads]
 
@@ -171,6 +190,7 @@ interface IdempotencyStore {
   acquire(key: string, intentFingerprint: string): MaybePromise<
     | { status: "acquired"; leaseId: string }
     | { status: "completed"; result: CommitResult }
+    | { status: "recorded"; reference: CommitReference }
     | { status: "in-flight" | "ambiguous" | "conflict" }
   >;
   complete(key: string, leaseId: string, result: CommitResult): MaybePromise<void>;
@@ -184,6 +204,7 @@ The client prefixes keys with the provider. `acquire` must be atomic across ever
 `resolve` is optional and settles an ambiguous key: with a result it becomes completed, without one it is free again. `reconcileComment` and `releaseUnknown` use it.
 
 - **completed** — Replay the stored receipt without a provider call.
+- **recorded** — Completed too, for stores that keep only ids. The client reads the item and builds the receipt.
 - **in-flight** — Throw `WorkInFlightError`; another worker owns the claim.
 - **ambiguous** — Throw `WorkAmbiguousCommitError`; reconcile before retrying.
 
