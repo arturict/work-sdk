@@ -7,6 +7,7 @@ import {
 } from "./errors.js";
 import { httpError, providerFetch, readBody, throwIfAborted, type WorkFetch } from "./http.js";
 import { fingerprint, requiredOption } from "./internal.js";
+import { gitlabKind, gitlabState } from "./mapping.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
@@ -16,7 +17,6 @@ import type {
   WorkComment,
   WorkItem,
   WorkItemKind,
-  WorkItemState,
   WorkPage,
   WorkUser,
 } from "./types.js";
@@ -98,16 +98,6 @@ function mapUser(value: GitLabUser): WorkUser {
   };
 }
 
-function mapKind(value: GitLabIssue): WorkItemKind {
-  if (value.issue_type === "task") return "task";
-  if (value.issue_type === "issue" || value.issue_type === undefined) return "issue";
-  return "other";
-}
-
-function mapState(value: GitLabIssue): WorkItemState {
-  return value.state === "closed" ? "completed" : "unstarted";
-}
-
 function issueRevision(value: GitLabIssue): string {
   return fingerprint({
     title: value.title,
@@ -134,10 +124,10 @@ function mapIssue(value: GitLabIssue, project: string): WorkItem {
     id: String(value.iid),
     identifier: value.references?.full ?? `${project}#${value.iid}`,
     provider: "gitlab",
-    kind: mapKind(value),
+    kind: gitlabKind(value),
     title: value.title,
     ...(value.description == null ? {} : { description: value.description }),
-    state: mapState(value),
+    state: gitlabState(value),
     stateName: value.state,
     priority: "none",
     ...(value.web_url ? { url: value.web_url } : {}),

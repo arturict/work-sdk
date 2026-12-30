@@ -1,0 +1,111 @@
+---
+title: Webhooks
+description: Verify incoming webhooks from GitHub, GitLab, Linear, Jira, and Azure DevOps and read issue and comment events in one typed shape.
+seoTitle: Issue tracker webhook verification reference
+keywords:
+  - verify GitHub webhook signature
+  - Linear webhook TypeScript
+  - Jira webhook signature
+  - GitLab signing token
+---
+
+## Receive an event [#receive]
+
+`work-sdk/webhooks` checks a request and returns one event type for all five providers. It needs Node.js, no provider token, and makes no network calls.
+
+```ts
+import { receiveWebhook } from "work-sdk/webhooks";
+
+export async function POST(request: Request) {
+  const event = receiveWebhook(
+    { provider: "github", secret: process.env.GITHUB_WEBHOOK_SECRET! },
+    { headers: request.headers, body: await request.text() },
+  );
+  if (event?.type === "comment.created") {
+    console.log(event.item.identifier, event.comment?.body);
+  }
+  return new Response(null, { status: 204 });
+}
+```
+
+- Pass the **raw** body. Parsing and serializing it again changes the bytes and breaks the signature.
+- `receiveWebhook` throws `WorkAuthenticationError` when the proof is missing or wrong. Answer with 401.
+- It returns `undefined` for a genuine request about something else, such as a pull request or a sprint. Answer with a 2xx status, or some providers retry.
+- An empty or missing secret throws `WorkValidationError`. A forgotten variable never accepts everything.
+
+## What each provider proves [#proof]
+
+The providers do not offer the same protection. `event.verification` states what was checked for this request.
+
+| Provider | Configuration | Body signed | Time signed |
+| --- | --- | --- | --- |
+| GitHub | `secret` | Yes, HMAC-SHA256 | No |
+| GitLab, signing token (19.0 and later) | `signingToken` | Yes, HMAC-SHA256 | Yes, 5 minutes tolerance |
+| GitLab, secret token | `secretToken` | **No** | No |
+| Linear | `secret` | Yes, HMAC-SHA256 | Yes, 60 seconds tolerance |
+| Jira Cloud, admin webhook with a secret | `secret` | Yes, HMAC-SHA256 or stronger | No |
+| Azure DevOps | `basicAuth`, `header`, or both | **No** | No |
+
+What this means in practice:
+
+- **Azure DevOps signs nothing.** The service hook sends the user name and password or the header you configured. That shows the sender knew the credential. Only HTTPS protects the content.
+- **The GitLab secret token is not a signature.** GitLab sends it as plain text in a header. Prefer the signing token. With both configured, a request that carries a signature must have a valid one, and only unsigned requests are checked against the secret token.
+- **GitHub and Jira do not sign a time.** Somebody who captured a request can send it again. The delivery id is not signed either, so remembering it stops ordinary retries but not an attacker.
+- **Jira app webhooks are not supported.** Connect and OAuth 2.0 apps receive a JWT instead of a signature.
+- GitHub's event name comes from an unsigned header. The item and its content come from the signed body.
+
+Signatures and shared credentials are compared in constant time.
+
+```ts
+import { verifyWebhook, type WebhookSource } from "work-sdk/webhooks";
+
+const gitlab: WebhookSource = { provider: "gitlab", signingToken: process.env.GITLAB_SIGNING_TOKEN! };
+const linear: WebhookSource = { provider: "linear", secret: process.env.LINEAR_WEBHOOK_SECRET!, toleranceMs: 30_000 };
+const azure: WebhookSource = {
+  provider: "azure-devops",
+  basicAuth: { username: "work-sdk", password: process.env.AZURE_HOOK_PASSWORD! },
+};
+```
+
+`verifyWebhook` only checks a request. `parseUnverifiedWebhook` only normalizes it; use that one when a gateway in front of your service has already verified the request.
+
+## The event [#event]
+
+| Field | Meaning |
+| --- | --- |
+| `type` | `item.created`, `item.updated`, `item.deleted`, `item.restored`, `comment.created`, `comment.updated`, `comment.deleted` |
+| `action` | The provider's own name, such as `labeled` or `jira:issue_updated` |
+| `item` | `id` works with `client.get`. Other fields are present when the payload had them. |
+| `comment` | Set for comment events |
+| `changes` | `field`, `before`, `after`, as far as the provider reports them |
+| `actor` | Who caused the event, when the payload says so |
+| `deliveryId` | The provider's id for this delivery. GitLab and Jira document that it stays the same on retries. |
+| `occurredAt` | Set for Linear, Jira, and Azure DevOps. GitHub and GitLab send no event time. |
+| `raw` | The original payload |
+
+Limits to know about:
+
+- An empty `changes` list does not mean that nothing changed. GitHub reports previous values only for edited text.
+- Linear reports state, assignee, and label changes as ids. Jira reports states by name.
+- GitLab sends no event when an issue is deleted. Azure DevOps sends none when a comment is edited or deleted.
+- Jira webhooks contain descriptions as wiki markup, while `client.get` returns plain text.
+- An Azure DevOps service hook that sends minimal details yields little more than the item id.
+
+## Answer with a safe write [#respond]
+
+Webhooks arrive late, twice, or out of order, and they carry no revision. `prepareComment` reads the current item first, and an idempotency key built from the item answers each item once, however often the event arrives.
+
+```ts
+const work = createWorkClient({ adapter, idempotencyStore });
+
+if (event?.type === "item.created") {
+  const plan = await work.prepareComment(event.item.id, { body: "Thanks, we are looking into it." });
+  await work.commit(plan, { idempotencyKey: `welcome:${event.provider}:${event.item.id}` });
+}
+```
+
+The [idempotency store](/docs/concepts/safe-writes) must be durable and shared if more than one process receives webhooks. Also ignore events caused by your own bot account by checking `event.actor`. Otherwise its comment triggers the next one.
+
+## Tested against [#tested]
+
+The signature checks pass the test vectors published by GitHub, Atlassian, and the Standard Webhooks specification that GitLab follows. Normalization is tested with payloads shortened from each provider's documentation. No deliveries from real accounts have been recorded yet.

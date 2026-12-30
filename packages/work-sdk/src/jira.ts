@@ -1,9 +1,10 @@
 import { WorkConflictError, WorkValidationError } from "./errors.js";
 import { httpError, providerFetch, readBody, throwIfAborted, type WorkFetch } from "./http.js";
 import { fingerprint } from "./internal.js";
+import { jiraKind, jiraPriority, jiraState } from "./mapping.js";
 import type {
   AddCommentInput, CreateWorkItemInput, ListWorkItemsInput, UpdateWorkItemInput, WorkAdapter,
-  WorkComment, WorkItem, WorkItemKind, WorkItemPriority, WorkItemState, WorkPage, WorkUser,
+  WorkComment, WorkItem, WorkItemPriority, WorkItemState, WorkPage, WorkUser,
 } from "./types.js";
 
 export interface JiraWorkAdapterOptions {
@@ -75,36 +76,6 @@ function jiraUser(value: JiraUser): WorkUser {
     id: value.accountId, displayName: value.displayName, ...(value.emailAddress ? { email: value.emailAddress } : {}),
     ...(avatarUrl ? { avatarUrl } : {}), provider: "jira", raw: value,
   };
-}
-
-function jiraKind(value: JiraIssue): WorkItemKind {
-  if (value.fields.issuetype?.subtask) return "subtask";
-  const name = value.fields.issuetype?.name.toLowerCase() ?? "";
-  if (name.includes("bug")) return "bug";
-  if (name.includes("story")) return "story";
-  if (name.includes("epic")) return "epic";
-  if (name.includes("task")) return "task";
-  return "issue";
-}
-
-function jiraState(value: JiraIssue): WorkItemState {
-  const category = value.fields.status?.statusCategory?.key?.toLowerCase();
-  if (category === "new") return "unstarted";
-  if (category === "indeterminate") return "started";
-  if (category === "done") {
-    const resolution = value.fields.resolution?.name?.toLowerCase() ?? "";
-    return /(cancel|won't|wont|duplicate|declined|not done)/.test(resolution) ? "canceled" : "completed";
-  }
-  return "unknown";
-}
-
-function jiraPriority(value?: { id: string; name: string } | null): WorkItemPriority {
-  const name = value?.name.toLowerCase() ?? "";
-  if (/highest|urgent|blocker|critical/.test(name)) return "urgent";
-  if (/high|major/.test(name)) return "high";
-  if (/medium|normal/.test(name)) return "medium";
-  if (/low|minor|lowest|trivial/.test(name)) return "low";
-  return value ? "unknown" : "none";
 }
 
 function priorityName(

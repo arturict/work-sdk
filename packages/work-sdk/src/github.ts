@@ -8,6 +8,7 @@ import {
 } from "./errors.js";
 import { httpError, providerFetch, readBody, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
 import { fingerprint, sameNames } from "./internal.js";
+import { githubItemState, githubKind } from "./mapping.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
@@ -16,8 +17,6 @@ import type {
   WorkAdapter,
   WorkComment,
   WorkItem,
-  WorkItemKind,
-  WorkItemState,
   WorkPage,
   WorkUser,
 } from "./types.js";
@@ -103,20 +102,6 @@ function user(value: GitHubUser): WorkUser {
   return { id: value.login, handle: value.login, displayName: value.login, ...(value.avatar_url ? { avatarUrl: value.avatar_url } : {}), provider: "github", raw: value };
 }
 
-function kind(value: GitHubIssue): WorkItemKind {
-  const name = value.type?.name?.toLowerCase();
-  if (name?.includes("bug")) return "bug";
-  if (name?.includes("task")) return "task";
-  if (name?.includes("story")) return "story";
-  if (name?.includes("epic")) return "epic";
-  return "issue";
-}
-
-function state(value: GitHubIssue): WorkItemState {
-  if (value.state === "open") return "unstarted";
-  return value.state_reason === "not_planned" || value.state_reason === "duplicate" ? "canceled" : "completed";
-}
-
 function issueRevision(value: GitHubIssue): string {
   return fingerprint({
     title: value.title, body: value.body, state: value.state, stateReason: value.state_reason,
@@ -130,10 +115,10 @@ function mapIssue(value: GitHubIssue, owner: string, repo: string): WorkItem {
     id: String(value.number),
     identifier: `${owner}/${repo}#${value.number}`,
     provider: "github",
-    kind: kind(value),
+    kind: githubKind(value),
     title: value.title,
     ...(value.body == null ? {} : { description: value.body }),
-    state: state(value),
+    state: githubItemState(value),
     stateName: value.state_reason ?? value.state,
     priority: "none",
     ...(value.html_url ? { url: value.html_url } : {}),

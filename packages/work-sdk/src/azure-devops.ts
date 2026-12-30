@@ -9,6 +9,7 @@ import {
 } from "./errors.js";
 import { httpError, providerFetch, readBody, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
 import { requiredOption, sameNames } from "./internal.js";
+import { AZURE_KINDS, AZURE_PRIORITIES, AZURE_STATES, azureTags } from "./mapping.js";
 import type {
   AddCommentInput,
   CreateWorkItemInput,
@@ -85,53 +86,12 @@ interface JsonPatchOperation {
   value?: unknown;
 }
 
-const DEFAULT_STATE_MAP: Readonly<Record<string, WorkItemState>> = {
-  proposed: "backlog",
-  backlog: "backlog",
-  new: "unstarted",
-  approved: "unstarted",
-  "to do": "unstarted",
-  todo: "unstarted",
-  active: "started",
-  committed: "started",
-  "in progress": "started",
-  doing: "started",
-  resolved: "started",
-  closed: "completed",
-  done: "completed",
-  completed: "completed",
-  removed: "canceled",
-  cut: "canceled",
-  canceled: "canceled",
-  cancelled: "canceled",
-};
-
-const DEFAULT_KIND_MAP: Readonly<Record<string, WorkItemKind>> = {
-  bug: "bug",
-  task: "task",
-  "user story": "story",
-  story: "story",
-  "product backlog item": "story",
-  epic: "epic",
-  feature: "epic",
-  issue: "issue",
-  impediment: "issue",
-  "test case": "other",
-};
-
 const TYPE_FOR_KIND: Readonly<Partial<Record<WorkItemKind, string>>> = {
   issue: "Issue",
   task: "Task",
   bug: "Bug",
   story: "User Story",
   epic: "Epic",
-};
-
-const PRIORITY_FROM_AZURE: Readonly<Record<number, WorkItemPriority>> = {
-  1: "urgent",
-  2: "high",
-  3: "medium",
-  4: "low",
 };
 
 const PRIORITY_TO_AZURE: Readonly<Partial<Record<WorkItemPriority, number>>> = {
@@ -168,11 +128,6 @@ function identity(value: AzureIdentity): WorkUser {
     provider: "azure-devops",
     raw: value,
   };
-}
-
-function parseTags(value: unknown): Array<{ name: string }> {
-  if (typeof value !== "string") return [];
-  return value.split(";").map((tag) => tag.trim()).filter(Boolean).map((name) => ({ name }));
 }
 
 function parentId(item: AzureWorkItem): string | undefined {
@@ -222,12 +177,12 @@ function mapWorkItem(
     ...(description === undefined ? {} : { description }),
     state: states.get(stateName.toLowerCase()) ?? "unknown",
     stateName,
-    priority: PRIORITY_FROM_AZURE[priorityValue] ?? (Number.isFinite(priorityValue) ? "unknown" : "none"),
+    priority: AZURE_PRIORITIES[priorityValue] ?? (Number.isFinite(priorityValue) ? "unknown" : "none"),
     ...(Number.isFinite(priorityValue) ? { priorityName: String(priorityValue) } : {}),
     url: htmlUrl,
     project: { id: teamProject, key: teamProject, name: teamProject, provider: "azure-devops" },
     assignees: assignedTo ? [identity(assignedTo)] : [],
-    labels: parseTags(field(item, "System.Tags")),
+    labels: azureTags(field(item, "System.Tags")),
     ...(parent ? { parentId: parent } : {}),
     createdAt: field<string>(item, "System.CreatedDate") ?? new Date(0).toISOString(),
     updatedAt: field<string>(item, "System.ChangedDate") ?? new Date(0).toISOString(),
@@ -306,8 +261,8 @@ export function azureDevOpsWorkAdapter(options: AzureDevOpsWorkAdapterOptions): 
   const fetcher = options.fetch ?? globalThis.fetch;
   const collectionBase = (options.apiBaseUrl ?? `https://dev.azure.com/${encodeURIComponent(organization)}`).replace(/\/$/, "");
   const projectBase = `${collectionBase}/${encodeURIComponent(project)}`;
-  const states = normalizeMap(DEFAULT_STATE_MAP, options.stateMap);
-  const kinds = normalizeMap(DEFAULT_KIND_MAP, options.workItemTypeMap);
+  const states = normalizeMap(AZURE_STATES, options.stateMap);
+  const kinds = normalizeMap(AZURE_KINDS, options.workItemTypeMap);
   const authorization = options.auth?.type === "pat"
     ? `Basic ${Buffer.from(`:${options.auth.token}`).toString("base64")}`
     : options.auth?.type === "entra" ? `Bearer ${options.auth.token}` : undefined;

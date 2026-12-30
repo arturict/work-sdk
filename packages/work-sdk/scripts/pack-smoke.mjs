@@ -47,17 +47,21 @@ try {
     import { jira } from "work-sdk/jira";
     import { azureDevOps } from "work-sdk/azure-devops";
     import { memoryWorkAdapter } from "work-sdk/testing";
+    import { verifyWebhook } from "work-sdk/webhooks";
     const client = createWorkClient({ adapter: memoryWorkAdapter(), idempotencyStore: new MemoryIdempotencyStore() });
-    if (client.provider !== "memory" || !github || !gitlab || !linear || !jira || !azureDevOps) process.exit(1);
+    if (client.provider !== "memory" || !github || !gitlab || !linear || !jira || !azureDevOps || !verifyWebhook) process.exit(1);
   `;
   writeFileSync(join(temp, "smoke.mjs"), smoke);
   execFileSync(process.execPath, ["smoke.mjs"], { cwd: temp, stdio: "pipe" });
-  const entries = ["work-sdk", ...["github", "gitlab", "linear", "jira", "azure-devops", "testing"].map((name) => `work-sdk/${name}`)];
+  const entries = ["work-sdk", ...["github", "gitlab", "linear", "jira", "azure-devops", "testing", "webhooks"].map((name) => `work-sdk/${name}`)];
   writeFileSync(join(temp, "smoke.cjs"), `
-    const { createWorkClient, WorkNotFoundError } = require("work-sdk");
+    const { createWorkClient, WorkAuthenticationError, WorkNotFoundError } = require("work-sdk");
     const { memoryWorkAdapter } = require("work-sdk/testing");
+    const { verifyWebhook } = require("work-sdk/webhooks");
     if (createWorkClient({ adapter: memoryWorkAdapter() }).provider !== "memory") process.exit(1);
     for (const entry of ${JSON.stringify(entries)}) if (!Object.keys(require(entry)).length) process.exit(1);
+    try { verifyWebhook({ provider: "github", secret: "s" }, { headers: {}, body: "{}" }); process.exit(1); }
+    catch (error) { if (!(error instanceof WorkAuthenticationError)) process.exit(1); }
     memoryWorkAdapter().get("missing").then(() => process.exit(1), (error) => {
       if (!(error instanceof WorkNotFoundError)) process.exit(1);
     });

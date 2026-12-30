@@ -10,6 +10,7 @@ import {
 } from "./errors.js";
 import { providerFetch, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
 import { fingerprint } from "./internal.js";
+import { linearPriority, linearState } from "./mapping.js";
 import type {
   AddCommentInput, CreateWorkItemInput, ListWorkItemsInput, UpdateWorkItemInput, WorkAdapter,
   WorkComment, WorkItem, WorkItemKind, WorkItemPriority, WorkItemState, WorkPage, WorkUser,
@@ -53,21 +54,6 @@ function mapUser(value: LinearUser): WorkUser {
   };
 }
 
-function mapState(value?: LinearState | null): WorkItemState {
-  switch (value?.type.toLowerCase()) {
-    case "triage": case "backlog": return "backlog";
-    case "unstarted": return "unstarted";
-    case "started": return "started";
-    case "completed": return "completed";
-    case "canceled": case "cancelled": case "duplicate": return "canceled";
-    default: return "unknown";
-  }
-}
-
-function mapPriority(value?: number): WorkItemPriority {
-  return ({ 0: "none", 1: "urgent", 2: "high", 3: "medium", 4: "low" } as Record<number, WorkItemPriority>)[value ?? 0] ?? "unknown";
-}
-
 function priorityValue(value: WorkItemPriority): number {
   const result = ({ none: 0, urgent: 1, high: 2, medium: 3, low: 4 } as Partial<Record<WorkItemPriority, number>>)[value];
   if (result === undefined) throw new WorkValidationError(`Unknown Linear priority: ${value}`, { provider: "linear" });
@@ -94,9 +80,9 @@ function revision(value: LinearIssue): string {
 function mapIssue(value: LinearIssue): WorkItem {
   return {
     id: value.id, identifier: value.identifier, provider: "linear", kind: mapKind(value), title: value.title,
-    ...(value.description == null ? {} : { description: value.description }), state: mapState(value.state),
-    stateName: value.state?.name ?? "Unknown", priority: mapPriority(value.priority),
-    priorityName: mapPriority(value.priority), ...(value.url ? { url: value.url } : {}),
+    ...(value.description == null ? {} : { description: value.description }), state: linearState(value.state),
+    stateName: value.state?.name ?? "Unknown", priority: linearPriority(value.priority),
+    priorityName: linearPriority(value.priority), ...(value.url ? { url: value.url } : {}),
     ...(value.project ? { project: { id: value.project.id, ...(value.project.slugId ? { key: value.project.slugId } : {}), name: value.project.name, provider: "linear" as const, raw: value.project } }
       : value.team ? { project: { id: value.team.id, ...(value.team.key ? { key: value.team.key } : {}), name: value.team.name, provider: "linear" as const, raw: value.team } } : {}),
     assignees: value.assignee ? [mapUser(value.assignee)] : [],
