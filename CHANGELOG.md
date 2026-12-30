@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.7.0 — 2026-12-30
+
+- Added a command line: `npx work-sdk` with `list`, `get`, `comments`, `create`,
+  `update`, `comment`, and `doctor`. Every write shows its diff first and needs a
+  confirmation. `--demo` works without an account.
+- Added an MCP server: `npx work-sdk mcp`. The agent prepares a change, and only
+  `commit` writes it.
+- Added an agent skill: `npx skills add arturict/work-sdk`.
+- Added `work-sdk/webhooks`, which verifies requests from all five providers and
+  returns one typed event.
+- Added `listComments`, `prepareComment` with `checkDuplicates`,
+  `reconcileComment`, `releaseUnknown`, `addLabels`, and `removeLabels`.
+- Added `FileIdempotencyStore` in `work-sdk/file-store`, for keys that several
+  processes on one machine share.
+- Changed refused writes: when the provider certainly applied nothing, `commit`
+  throws the original error and the idempotency key stays free.
+- Changed writes to follow no redirects, deleted items (410) to raise
+  `WorkNotFoundError`, and the text of several error messages.
+- Checked every adapter against the current provider API documentation.
+- `WorkClient` has three new required methods, `WorkWarning["code"]` and
+  `IdempotencyAcquireResult` have one new value each. Only code that implements,
+  mocks, or exhaustively switches over these types needs a change.
+- Rewrote the README around a sample that runs without an account.
+- Tested with real writes only on GitHub. GitLab, Linear, Jira, and Azure DevOps
+  are tested against simulated answers.
+- Expanded the suite to 598 tests.
+
 ## 0.6.0 — 2026-09-08
 
 - Audited every provider endpoint, the client contract, and the repository
