@@ -153,4 +153,4 @@ A refusal, for example for missing permissions or an unknown label, arrives as i
 - [Build an agent tool with the library](https://work-sdk.vercel.app/docs/guides/agents) and [test it without a provider](https://work-sdk.vercel.app/docs/guides/testing)
 - [Contributing](https://github.com/arturict/work-sdk/blob/main/CONTRIBUTING.md), [security policy](https://github.com/arturict/work-sdk/blob/main/SECURITY.md), and [questions](https://github.com/arturict/work-sdk/discussions)
 
-Work SDK needs Node.js 20 or newer and has no runtime dependencies. MIT licensed.
+Work SDK needs Node.js 20 or newer and has no runtime dependencies. CI runs the SDK unit tests, package smoke test and example tests on Linux, Windows and macOS with Node.js 24. MIT licensed.

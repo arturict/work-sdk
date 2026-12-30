@@ -142,11 +142,12 @@ describe("a crash", () => {
     expect(store.acquire("k", "intent").status).toBe("acquired");
   });
 
-  it.runIf(process.platform !== "win32")("does not wait forever for a record that is a broken link", () => {
+  it("does not wait forever for a record that is a broken link", () => {
     open().acquire("k", "intent");
     const path = files()[0]!;
     rmSync(path);
-    symlinkSync(join(directory, "missing"), path);
+    // A Windows junction can point to a missing directory without symlink privileges.
+    symlinkSync(join(directory, "missing"), path, process.platform === "win32" ? "junction" : "file");
     expect(open().acquire("k", "intent")).toEqual({ status: "in-flight" });
     const real = Date.now();
     at(real + 16 * 60_000);
@@ -236,15 +237,19 @@ describe("files", () => {
     store.complete("deploy-key", lease(store.acquire("deploy-key", "intent")), receipt());
     const content = files().map((name) => name + readFileSync(name, "utf8")).join("\n");
     for (const word of ["deploy-key", "secret-repo", "Secret title", "Secret text", "Sam", "payload"]) expect(content).not.toContain(word);
+    // Node's mode bits do not describe Windows ACLs.
     if (process.platform !== "win32") for (const name of files()) expect(statSync(name).mode & 0o077).toBe(0);
   });
 
-  it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)("reports an unusable directory before anything is sent", async () => {
-    chmodSync(directory, 0o500);
+  it("reports an unusable directory before anything is sent", async () => {
+    // Windows ignores POSIX directory modes and root can write through them.
+    const useMode = process.platform !== "win32" && process.getuid?.() !== 0;
+    if (useMode) chmodSync(directory, 0o500);
+    else writeFileSync(root(), "a file in place of the store directory");
     const adapter = memoryWorkAdapter();
     const work = createWorkClient({ adapter, idempotencyStore: open() });
     await expect(work.commit(await work.prepareCreate({ title: "x" }), { idempotencyKey: "k" })).rejects.toThrow(/WORK_SDK_STATE_DIR/);
-    chmodSync(directory, 0o700);
+    if (useMode) chmodSync(directory, 0o700);
     expect(adapter.calls).toEqual([]);
   });
 

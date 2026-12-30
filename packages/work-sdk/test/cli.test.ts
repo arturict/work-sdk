@@ -242,6 +242,7 @@ describe("--idempotency-key", () => {
     expect(files.length).toBeGreaterThan(0);
     const content = files.map((file) => readFileSync(file, "utf8")).join("\n");
     for (const word of [TOKEN, "raw", "Broken login", "Hi"]) expect(content).not.toContain(`"${word}"`);
+    // Node's mode bits do not describe Windows ACLs.
     if (process.platform !== "win32") for (const file of files) expect(statSync(file).mode & 0o077).toBe(0);
   });
 });
