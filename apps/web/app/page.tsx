@@ -115,7 +115,7 @@ export default function HomePage() {
           </div>
           <div className="hero-side">
             <p className="hero-summary">
-              One typed TypeScript SDK for GitHub, GitLab, Linear, Jira, and Azure DevOps. Preview the exact change, coordinate retries, then commit with an explicit receipt.
+              One typed TypeScript SDK for GitHub, GitLab, Linear, Jira, and Azure DevOps. If someone edits an issue while your agent is working on it, the agent can overwrite that edit. Preview the exact change, and let Work SDK refuse it when the issue has changed since.
             </p>
             <div className="hero-actions">
               <Link className="button primary" href="/docs/getting-started" data-analytics-action="start-building" data-analytics-event="landing-cta" data-analytics-location="hero" data-analytics-target="docs">Start building <ArrowIcon /></Link>
@@ -219,21 +219,21 @@ export default function HomePage() {
         <div className="failure-grid">
           <article>
             <div className="incident-head"><span className="failure-index">INC-01</span><span className="incident-status">Prevented</span></div>
+            <h3>Stale overwrite</h3>
+            <p>An item can change between read and write. Revision checks stop agents from erasing newer work.</p>
+            <div className="incident-trace"><span>expected rev 7</span><span className="incident-arrow" aria-hidden="true">→</span><span className="warn">WorkConflictError</span></div>
+          </article>
+          <article>
+            <div className="incident-head"><span className="failure-index">INC-02</span><span className="incident-status">Prevented</span></div>
             <h3>Wrong transition</h3>
             <p>“Done” can mean a state, transition ID, or a closed flag. Resolve intent against the provider before writing.</p>
             <div className="incident-trace"><span>state: &quot;done&quot;</span><span className="incident-arrow" aria-hidden="true">→</span><span className="ok">Jira transition 31</span></div>
           </article>
           <article>
-            <div className="incident-head"><span className="failure-index">INC-02</span><span className="incident-status">Prevented</span></div>
+            <div className="incident-head"><span className="failure-index">INC-03</span><span className="incident-status">Prevented</span></div>
             <h3>Duplicate comment</h3>
             <p>A timeout does not say whether a write succeeded. Atomic claims block concurrent duplicates; ambiguous outcomes stop retries for reconciliation.</p>
             <div className="incident-trace"><span>retry · same key</span><span className="incident-arrow" aria-hidden="true">→</span><span className="warn">WorkInFlightError</span></div>
-          </article>
-          <article>
-            <div className="incident-head"><span className="failure-index">INC-03</span><span className="incident-status">Prevented</span></div>
-            <h3>Stale overwrite</h3>
-            <p>An item can change between read and write. Revision checks stop agents from erasing newer work.</p>
-            <div className="incident-trace"><span>expected rev 7</span><span className="incident-arrow" aria-hidden="true">→</span><span className="warn">WorkConflictError</span></div>
           </article>
         </div>
       </section>

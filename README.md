@@ -1,6 +1,6 @@
 # Work SDK
 
-**A coding agent that writes to your issue tracker can post the same comment twice or overwrite a newer edit. Work SDK shows every change as a diff first, refuses it when the item has changed since, and recognizes retries by a key.**
+**If someone edits an issue while an agent is working on it, the agent can overwrite that edit. Work SDK shows every change as a diff first, and refuses to write it when the issue has changed since.**
 
 One TypeScript API, command line, and MCP server for GitHub Issues, GitLab, Linear, Jira Cloud, and Azure DevOps.
 
@@ -116,7 +116,7 @@ It verifies the request and returns one typed event for all five providers. They
 2. **Inspect** the plan in your code, in an approval step, or with the agent. It is plain JSON and contains no credentials.
 3. **Commit** checks that the plan was not altered and that the item has not changed, writes, and returns a receipt.
 
-To make retries safe, give the commit a key that comes from the event, not from the agent run:
+If the connection drops after a write, nobody knows whether it arrived, and a queue or a second worker may run the job again. To make such retries safe, give the commit a key that comes from the event, not from the agent run:
 
 ```ts
 const plan = await work.prepareComment("123", { body: "Deployed to production." });

@@ -119,8 +119,8 @@ export default function AgentSafeWritesGuide() {
               </p>
               <pre><code>{naiveWrite}</code></pre>
               <p>
-                Agents amplify this problem. They run in queues, workflows, and tool loops where
-                retries are normal. They may also act on an issue snapshot that a human changed
+                Agents often run in queues and workflows that start a failed job again, whatever the
+                agent itself would do. They can also act on an issue snapshot that a human changed
                 seconds earlier. Duplicate comments are visible; a stale overwrite is quieter and
                 often worse.
               </p>

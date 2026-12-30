@@ -6,7 +6,7 @@ export const site = {
   name: "Work SDK",
   title: "Work SDK — TypeScript SDK for every work tracker",
   description:
-    "The agent-safe TypeScript SDK for GitHub, GitLab, Linear, Jira, and Azure DevOps. Preview changes, atomically coordinate retries, and surface ambiguous writes.",
+    "The agent-safe TypeScript SDK for GitHub, GitLab, Linear, Jira, and Azure DevOps. Preview changes, refuse them when the item has changed since, and coordinate retries.",
   url: siteUrl,
   github: "https://github.com/arturict/work-sdk",
   npm: "https://www.npmjs.com/package/work-sdk",

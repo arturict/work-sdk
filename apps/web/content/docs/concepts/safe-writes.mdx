@@ -10,7 +10,7 @@ keywords:
 
 ## Why a protocol? [#why]
 
-A direct API call combines intent, provider translation, authorization, and an irreversible effect. Agents are especially vulnerable to retry ambiguity and stale context. Work SDK separates decision time from mutation time.
+A direct API call combines intent, provider translation, authorization, and an irreversible effect. If someone edits an issue while an agent is working on it, the agent can overwrite that edit. If an answer gets lost, whatever runs the agent may repeat a write that already arrived. Work SDK separates decision time from mutation time.
 
 Normalized intent → Prepared plan → Policy / approval → Provider write
 
