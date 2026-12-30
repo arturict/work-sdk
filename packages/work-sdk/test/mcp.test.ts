@@ -30,7 +30,7 @@ async function open(connection: Connection, options: { readOnly?: boolean; env?:
 
 function memory(options: MemoryWorkAdapterOptions = {}): { adapter: MemoryWorkAdapter; connection: Connection } {
   const adapter = memoryWorkAdapter({ items: [workItemFixture({ id: "1", identifier: "MEM-1", title: "First", raw: { secret: "payload" } })], ...options });
-  return { adapter, connection: { adapter, scope: "memory", demo: false } };
+  return { adapter, connection: { adapter, scope: "memory", storeScope: "memory", demo: false } };
 }
 
 const writes = (adapter: MemoryWorkAdapter) => adapter.calls.filter((call) => !["list", "get"].includes(call.operation));
@@ -93,6 +93,7 @@ describe("prepare and commit", () => {
   it("writes only on commit", async () => {
     const { adapter, connection } = memory();
     const session = await open(connection);
+    await session.call("get", { id: "1" });
     const plan = (await session.call("prepare_update", { id: "1", title: "Second", state: "completed" })).data;
     expect(plan.status).toBe("prepared");
     expect(plan.diff).toMatch(/- First\n\s+\+ Second/);
@@ -127,6 +128,7 @@ describe("prepare and commit", () => {
   it("fails instead of overwriting a newer edit", async () => {
     const { adapter, connection } = memory();
     const session = await open(connection);
+    await session.call("get", { id: "1" });
     const plan = (await session.call("prepare_update", { id: "1", title: "Mine" })).data;
     await adapter.update("1", { title: "Edited by a person" });
     const result = await session.call("commit", { plan_id: plan.plan_id, summary: plan.summary });
@@ -158,6 +160,7 @@ describe("prepare and commit", () => {
       const plan = (await session.call(tool, args)).data;
       return session.call("commit", { plan_id: plan.plan_id, summary: plan.summary });
     };
+    await session.call("get", { id: "1" });
     expect((await write("prepare_update", { id: "1", title: "One" })).data.status).toBe("committed");
     expect((await write("prepare_comment", { id: "1", body: "Done" })).data.status).toBe("committed");
     expect((await write("prepare_update", { id: "1", title: "Two" })).data.status).toBe("committed");
@@ -201,6 +204,7 @@ describe("prepare and commit", () => {
 
   it("gives no plan for changes that do nothing", async () => {
     const session = await open(memory().connection);
+    await session.call("get", { id: "1" });
     const plan = (await session.call("prepare_update", { id: "1", title: "First" })).data;
     expect(plan.status).toBe("unchanged");
     expect(plan).not.toHaveProperty("plan_id");
@@ -216,4 +220,56 @@ it("redacts configured credentials from results and errors", async () => {
   expect(result.failed).toBe(true);
   expect(result.text).toContain("[redacted]");
   expect(result.text).not.toContain(token);
+});
+
+describe("approvals", () => {
+  it("still refuses a stale overwrite after thousands of other items were listed", async () => {
+    const { adapter, connection } = memory();
+    let other = 0;
+    const list = async () => ({ items: Array.from({ length: 100 }, () => workItemFixture({ id: `other${++other}` })) });
+    const { call } = await open({ ...connection, adapter: { ...adapter, list } });
+    await call("get", { id: "1" });
+    await adapter.update("1", { description: "Written by a person" });
+    for (let page = 0; page < 101; page++) await call("list", { limit: 100 });
+    const refused = await call("prepare_update", { id: "1", description: "Old text" });
+    expect(refused.data.error).toBeDefined();
+    expect(refused.data).not.toHaveProperty("plan_id");
+  });
+
+  it("does not take a list for having read an item", async () => {
+    const { connection } = memory();
+    const { call } = await open(connection);
+    await call("list");
+    expect((await call("prepare_update", { id: "1", description: "Mine" })).data.error.message).toMatch(/get/);
+  });
+
+  it("refuses the summary of a different comment or update on the same item", async () => {
+    const { adapter, connection } = memory();
+    const { call } = await open(connection);
+    await call("get", { id: "1" });
+    const comments = [(await call("prepare_comment", { id: "1", body: "A" })).data, (await call("prepare_comment", { id: "1", body: "B" })).data];
+    expect(comments[0]!.summary).toContain("A");
+    expect((await call("commit", { plan_id: comments[1]!.plan_id, summary: comments[0]!.summary })).data.error).toBeDefined();
+    const updates = [(await call("prepare_update", { id: "1", title: "A" })).data, (await call("prepare_update", { id: "1", title: "B" })).data];
+    expect((await call("commit", { plan_id: updates[1]!.plan_id, summary: updates[0]!.summary })).data.error).toBeDefined();
+    expect(adapter.calls.filter((entry) => ["update", "addComment"].includes(entry.operation))).toEqual([]);
+  });
+
+  it("tells long texts apart that differ only at the end", async () => {
+    const { call } = await open(memory().connection);
+    const text = "word ".repeat(1_000);
+    const [first, second] = [(await call("prepare_comment", { id: "1", body: `${text}A` })).data, (await call("prepare_comment", { id: "1", body: `${text}B` })).data];
+    expect(first!.summary.length).toBeLessThan(1_000);
+    expect(first!.summary).not.toBe(second!.summary);
+    expect((await call("commit", { plan_id: second!.plan_id, summary: first!.summary })).data.error).toBeDefined();
+  });
+});
+
+it("removes credentials that JSON escapes, and prepares nothing that contains one", async () => {
+  const token = 'to"ken\\with-quotes';
+  const { adapter, connection } = memory({ items: [workItemFixture({ id: "1", title: `Token: ${token}!` })] });
+  const { call } = await open(connection, { env: { GITHUB_TOKEN: token } });
+  expect((await call("get", { id: "1" })).data.title).toBe("Token: [redacted]!");
+  expect((await call("prepare_comment", { id: "1", body: `Use ${token}` })).data.error.code).toBe("validation");
+  expect(writes(adapter)).toEqual([]);
 });

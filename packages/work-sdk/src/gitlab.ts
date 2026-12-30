@@ -5,7 +5,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { httpError, providerFetch, readBody, throwIfAborted, type WorkFetch } from "./http.js";
+import { httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, type WorkFetch } from "./http.js";
 import { fingerprint, requiredOption } from "./internal.js";
 import { gitlabKind, gitlabState } from "./mapping.js";
 import type {
@@ -120,6 +120,7 @@ function label(value: string | GitLabLabel) {
 }
 
 function mapIssue(value: GitLabIssue, project: string): WorkItem {
+  requireFields("gitlab", "GitLab", value, ["iid", "title", "state"]);
   return {
     id: String(value.iid),
     identifier: value.references?.full ?? `${project}#${value.iid}`,
@@ -214,6 +215,19 @@ function assigneeIds(values: string[] | undefined, multiple: boolean): number[] 
   });
 }
 
+/**
+ * GitLab runs commands such as "/close" from new notes and descriptions, which would be a second change that
+ * nobody approved. Lines in code blocks count as well, because only GitLab's own parser knows for certain.
+ */
+function rejectQuickActions(text: string, field: string): void {
+  const command = /^[^\S\n]*(\/[a-z][a-z_]*)(?=\s|$)/im.exec(text)?.[1];
+  if (command === undefined) return;
+  throw new WorkValidationError(`GitLab would run "${command}" at the start of a line as a quick action; put other text or a backtick before it`, {
+    provider: "gitlab",
+    details: { field, command },
+  });
+}
+
 function rejectUnsupported(input: CreateWorkItemInput | UpdateWorkItemInput): void {
   if (input.priority !== undefined && input.priority !== "none") {
     throw new WorkUnsupportedError("GitLab has no universal issue priority field", {
@@ -221,6 +235,7 @@ function rejectUnsupported(input: CreateWorkItemInput | UpdateWorkItemInput): vo
       details: { field: "priority" },
     });
   }
+  if (input.description) rejectQuickActions(input.description, "description");
   if (input.parentId !== undefined) {
     throw new WorkUnsupportedError("GitLab parent work items are outside the REST issue contract", {
       provider: "gitlab",
@@ -413,7 +428,7 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
         ? undefined
         : new Set(Array.isArray(input.state) ? input.state : [input.state]);
       return {
-        items: body
+        items: requireList("gitlab", "GitLab", body)
           .map((issue) => mapIssue(issue, project))
           .filter((item) => requestedStates?.has(item.state) ?? true),
         ...(next ? { nextCursor: `gitlab:page:${next}` } : {}),
@@ -478,19 +493,13 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
     async addComment(id: string, input: AddCommentInput, callOptions) {
       throwIfAborted(callOptions?.signal);
       if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "gitlab" });
+      rejectQuickActions(input.body, "body");
       const { body } = await request<Partial<GitLabNote>>(`${projectPath}/issues/${encodeURIComponent(id)}/notes`, {
         method: "POST",
         body: JSON.stringify({ body: input.body }),
         ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
       });
-      // GitLab runs quick actions such as "/close" found in a note and removes them from the stored text.
-      if (body.id === undefined || (body.body !== input.body && /^\s*\/[a-z]/im.test(input.body))) {
-        throw new WorkValidationError("GitLab ran quick actions from the comment instead of storing it unchanged", {
-          provider: "gitlab",
-          details: { issue: id, response: body },
-        });
-      }
-      return mapNote(body as GitLabNote);
+      return mapNote(requireFields("gitlab", "GitLab", body, ["id", "created_at"]) as GitLabNote);
     },
   };
 }

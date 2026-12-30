@@ -73,7 +73,7 @@ Set `allowCreateLabels: true` only when the application policy explicitly allows
 
 ## Quick actions [#quick-actions]
 
-GitLab runs [quick actions](https://docs.gitlab.com/user/project/quick_actions/) such as `/close` when they start a line of a comment or description, and removes them from the stored text. The adapter cannot switch this off. If GitLab ran commands from a comment, the commit fails with `WorkAmbiguousCommitError` and the provider response in its cause, because the side effects already happened. Escape or remove leading slashes from untrusted text before preparing a comment.
+GitLab runs [quick actions](https://docs.gitlab.com/user/project/quick_actions/) such as `/close` when they start a line of a comment or description. That would be a second change nobody approved, so the adapter refuses such text with `WorkValidationError` before it sends anything. Put other text or a backtick before the slash. Lines in code blocks are refused as well, because only GitLab knows for certain which ones it runs.
 
 ## Issue types [#types]
 

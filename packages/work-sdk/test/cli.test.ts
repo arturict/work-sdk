@@ -92,7 +92,7 @@ describe("write confirmation", () => {
     const result = await run(["update", "12", "--title", "Fixed login"], { env: GITHUB, fetch: github.fetch });
     expect(result.code).toBe(EXIT.unconfirmed);
     expect(result.stdout).toMatch(/title\n {4}- Broken login\n {4}\+ Fixed login/);
-    expect(result.stdout).toContain("Nothing was written. To apply it, add --yes --expect-revision ");
+    expect(result.stdout).toContain("Nothing was written. To apply it, add --yes --expect-plan ");
     expect(github.writes).toEqual([]);
   });
 

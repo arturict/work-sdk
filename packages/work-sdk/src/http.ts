@@ -40,6 +40,25 @@ export async function readBody(response: Response): Promise<unknown> {
   }
 }
 
+/**
+ * Rejects a successful answer that is not the expected record. A proxy or a changed API could otherwise
+ * turn into an item or a receipt made of "undefined".
+ */
+export function requireFields<T>(provider: WorkProvider, label: string, value: T, fields: ReadonlyArray<keyof T & string>): T {
+  const record = value as Record<string, unknown> | null | undefined;
+  const missing = fields.filter((field) => record?.[field] === undefined || record[field] === null);
+  if (missing.length) {
+    throw new WorkError(`${label} answered without ${missing.join(", ")}`, { code: "provider", provider, details: value });
+  }
+  return value;
+}
+
+/** Rejects a successful answer that is not a list. */
+export function requireList<T>(provider: WorkProvider, label: string, value: T[]): T[] {
+  if (!Array.isArray(value)) throw new WorkError(`${label} answered without a list`, { code: "provider", provider, details: value });
+  return value;
+}
+
 /** Parses a standard Retry-After header expressed in seconds or as an HTTP date. */
 export function retryAfterMs(response: Response): number | undefined {
   const value = response.headers.get("retry-after");

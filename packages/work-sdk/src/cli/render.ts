@@ -1,3 +1,4 @@
+import { fingerprint } from "../internal.js";
 import type { CommitResult, PreparedWorkChange, WorkItem } from "../types.js";
 
 // Titles and comments are written by other people. Without this, terminal escape sequences or
@@ -29,6 +30,35 @@ export function renderChange(change: PreparedWorkChange): string {
   }
   for (const warning of change.warnings) output.push(`  warning: ${safeText(warning.message)}`);
   return output.join("\n");
+}
+
+/** Identifies what a plan would do. Two plans share a code only if they write the same content to the same state. */
+export function planCode(change: PreparedWorkChange, scope: string): string {
+  const { action, input, current, expectedRevision } = change;
+  return fingerprint({ scope, action, target: current?.id, input, expectedRevision }).slice(0, 16);
+}
+
+const EXCERPT = 400;
+
+function excerpt(value: unknown, limit = EXCERPT): string {
+  const line = lines(value).join(" ").replace(/\s+/g, " ").trim();
+  return line.length <= limit ? line : `${line.slice(0, limit)}… (${line.length} characters)`;
+}
+
+/**
+ * One line for the approval prompt of an MCP host, which shows only the arguments of the call. It carries the
+ * new content, and the code at the end differs for texts that differ only after the excerpt.
+ */
+export function approvalSummary(change: PreparedWorkChange, scope: string): string {
+  const [subject] = change.action === "update" ? change.summary.split(":") : [change.summary];
+  const details = change.changes.map(({ field, before, after }) =>
+    change.action === "update" ? `${field}: ${excerpt(before, 80)} → ${excerpt(after)}` : `${field}: ${excerpt(after)}`);
+  return `${safeText(subject!)} | ${details.join(" | ")} | plan ${planCode(change, scope)}`;
+}
+
+/** The input as the provider would receive it must not contain a configured credential. */
+export function leaksCredential(change: PreparedWorkChange, redact: (value: unknown) => unknown): boolean {
+  return fingerprint(redact(change.input)) !== fingerprint(change.input);
 }
 
 export function renderList(items: readonly WorkItem[]): string {

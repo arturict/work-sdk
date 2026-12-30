@@ -56,7 +56,7 @@ npx work-sdk list --state open
 npx work-sdk comment 123 --body "Fixed in the last release."
 ```
 
-Public GitHub issues can be read without a token. Every command has `--json` for agents. [All commands and variables](https://work-sdk.vercel.app/docs/reference/cli)
+Public GitHub issues can be read without a token. The commands that read or write items print one JSON document with `--json`. [All commands and variables](https://work-sdk.vercel.app/docs/reference/cli)
 
 ## MCP server
 
@@ -65,7 +65,7 @@ claude mcp add work-sdk -- npx -y work-sdk mcp
 codex mcp add work-sdk -- npx -y work-sdk mcp
 ```
 
-The agent gets six tools: `list`, `get`, `prepare_create`, `prepare_update`, `prepare_comment`, and `commit`. Only `commit` writes, and it accepts only a prepared plan. An update is refused when the item changed since the agent last read it. Add `--read-only` to leave out all writes, or `--demo` to try it without an account. [Setup for other hosts](https://work-sdk.vercel.app/docs/guides/mcp)
+The agent gets the tools `list`, `get`, `prepare_create`, `prepare_update`, `prepare_comment`, and `commit`, as far as the provider and its configuration allow them. Only `commit` writes. It accepts only a prepared plan, and its approval prompt shows the new content. An update is refused when the item changed since the agent last read it. Add `--read-only` to leave out all writes, or `--demo` to try it without an account. [Setup for other hosts](https://work-sdk.vercel.app/docs/guides/mcp)
 
 ## Agent skill
 
@@ -137,7 +137,7 @@ The same key with the same content returns the first receipt instead of posting 
 
 - For GitHub, GitLab, Linear, and Jira a very small window remains between the check and the write. Only Azure DevOps updates are atomic.
 - Without an idempotency key, the library does not recognize a repeated comment.
-- The default key store lives in one process. Several processes or serverless functions need [a shared store with an atomic claim](https://github.com/arturict/work-sdk/blob/main/docs/idempotency.md).
+- The default key store belongs to one client in one process. Pass the same `idempotencyStore` to several clients. Several processes or serverless functions need [a shared store with an atomic claim](https://github.com/arturict/work-sdk/blob/main/docs/idempotency.md).
 - It covers issues and comments, not the complete API of a provider. If you only read data or need features of one provider, its own SDK is the better choice.
 
 ## More

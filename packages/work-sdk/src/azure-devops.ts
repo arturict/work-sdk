@@ -4,10 +4,11 @@ import {
   WorkAuthenticationError,
   WorkAuthorizationError,
   WorkConflictError,
+  WorkError,
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { httpError, providerFetch, readBody, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
+import { httpError, providerFetch, readBody, requireFields, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
 import { requiredOption, sameNames } from "./internal.js";
 import { AZURE_KINDS, AZURE_PRIORITIES, AZURE_STATES, azureTags } from "./mapping.js";
 import type {
@@ -72,7 +73,9 @@ interface AzureWorkItem {
 }
 
 interface AzureComment {
-  id: number;
+  /** The schema calls it `id`, the documented examples `commentId`. */
+  id?: number;
+  commentId?: number;
   text: string;
   createdBy?: AzureIdentity;
   createdDate: string;
@@ -154,6 +157,7 @@ function mapWorkItem(
   states: ReadonlyMap<string, WorkItemState>,
   kinds: ReadonlyMap<string, WorkItemKind>,
 ): WorkItem {
+  requireFields("azure-devops", "Azure DevOps", item, ["id", "rev", "fields"]);
   const stateName = field<string>(item, "System.State") ?? "Unknown";
   const typeName = field<string>(item, "System.WorkItemType") ?? "Other";
   const assignedTo = field<AzureIdentity>(item, "System.AssignedTo");
@@ -192,8 +196,11 @@ function mapWorkItem(
 }
 
 function mapComment(value: AzureComment): WorkComment {
+  requireFields("azure-devops", "Azure DevOps", value, ["createdDate"]);
+  const id = value.id ?? value.commentId;
+  if (id === undefined) throw new WorkError("Azure DevOps answered without a comment id", { code: "provider", provider: "azure-devops", details: value });
   return {
-    id: String(value.id),
+    id: String(id),
     body: value.text,
     ...(value.createdBy ? { author: identity(value.createdBy) } : {}),
     createdAt: value.createdDate,

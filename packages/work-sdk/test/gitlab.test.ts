@@ -309,17 +309,14 @@ describe("GitLab adapter", () => {
     await expect(gitlabWorkAdapter({ project: 77, fetch: unauthenticated }).get("42")).rejects.toMatchObject({ code: "authentication", status: 401 });
   });
 
-  it("reports quick actions that GitLab ran instead of storing the comment", async () => {
-    const onlyCommands = vi.fn<WorkFetch>(async () => json({ commands_changes: { state_event: "close" }, summary: ["Closed this issue."] }, { status: 202 }));
-    await expect(gitlabWorkAdapter({ project: 77, fetch: onlyCommands }).addComment("42", { body: "/close" })).rejects.toMatchObject({
-      code: "validation",
-      details: { issue: "42", response: { summary: ["Closed this issue."] } },
+  it("does not report a note that GitLab consumed as a command as a comment", async () => {
+    const consumed = vi.fn<WorkFetch>(async () => json({ commands_changes: { state_event: "close" }, summary: ["Closed this issue."] }, { status: 202 }));
+    await expect(gitlabWorkAdapter({ project: 77, fetch: consumed }).addComment("42", { body: "Close this" })).rejects.toMatchObject({
+      code: "provider",
+      details: { summary: ["Closed this issue."] },
     });
 
     const note = { id: 5, body: "Shipped", created_at: "2026-01-03T00:00:00Z" };
-    const stripped = gitlabWorkAdapter({ project: 77, fetch: async () => json(note, { status: 201 }) });
-    await expect(stripped.addComment("42", { body: "Shipped\n/close" })).rejects.toBeInstanceOf(WorkValidationError);
-
     const path = "/etc/hosts is wrong";
     const stored = gitlabWorkAdapter({ project: 77, fetch: async () => json({ ...note, body: path }, { status: 201 }) });
     await expect(stored.addComment("42", { body: path })).resolves.toMatchObject({ body: path });

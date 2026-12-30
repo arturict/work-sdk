@@ -93,14 +93,14 @@ Limits to know about:
 
 ## Answer with a safe write [#respond]
 
-Webhooks arrive late, twice, or out of order, and they carry no revision. `prepareComment` reads the current item first, and an idempotency key built from the item answers each item once, however often the event arrives.
+Webhooks arrive late, twice, or out of order, and they carry no revision. `prepareComment` reads the current item first, and an idempotency key built from the identifier, which contains the repository or project, answers each item once, however often the event arrives.
 
 ```ts
 const work = createWorkClient({ adapter, idempotencyStore });
 
 if (event?.type === "item.created") {
   const plan = await work.prepareComment(event.item.id, { body: "Thanks, we are looking into it." });
-  await work.commit(plan, { idempotencyKey: `welcome:${event.provider}:${event.item.id}` });
+  await work.commit(plan, { idempotencyKey: `welcome:${event.provider}:${event.item.identifier}` });
 }
 ```
 

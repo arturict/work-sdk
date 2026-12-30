@@ -19,9 +19,23 @@ export interface Connection {
   adapter: WorkAdapter;
   /** Identifies the tracker and container, for example `github:acme/web`. Never contains a credential. */
   scope: string;
+  /** The same tracker in one canonical spelling, including its host, so that idempotency keys never cross servers. */
+  storeScope: string;
   demo: boolean;
+  /** Where new items go when the caller names no project. Shown in the diff, because the tracker holds several. */
+  defaultProject?: string;
   /** Set when the configuration can only read. */
   readOnlyReason?: string;
+}
+
+/** Hosts ignore case, and a trailing slash or an explicit default is the same server. */
+function endpoint(url: string): string {
+  try {
+    const { host, pathname } = new URL(url);
+    return `${host}${pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return url.trim().toLowerCase().replace(/\/+$/, "");
+  }
 }
 
 export interface VariableSpec {
@@ -87,6 +101,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
       return {
         adapter: github({ ...target, ...(token ? { token } : {}), ...(apiBaseUrl ? { apiBaseUrl } : {}), ...(fetch ? { fetch } : {}) }),
         scope: `github:${target.owner}/${target.repo}`,
+        storeScope: `github:${endpoint(apiBaseUrl ?? "https://api.github.com")}:${target.owner}/${target.repo}`.toLowerCase(),
         ...(token ? {} : { readOnlyReason: "GITHUB_TOKEN is not set, so only public issues can be read" }),
       };
     },
@@ -116,6 +131,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
           ...(fetch ? { fetch } : {}),
         }),
         scope: `gitlab:${project}`,
+        storeScope: `gitlab:${endpoint(apiBaseUrl ?? "https://gitlab.com/api/v4")}:${project}`.toLowerCase(),
       };
     },
   },
@@ -138,6 +154,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
           ...(fetch ? { fetch } : {}),
         }),
         scope: teamId ? `linear:${teamId}` : "linear",
+        storeScope: teamId ? `linear:${teamId}`.toLowerCase() : "linear",
       };
     },
   },
@@ -174,6 +191,9 @@ export const PROVIDERS: readonly ProviderSpec[] = [
           ...(siteUrl ? { siteUrl } : {}),
           ...(fetch ? { fetch } : {}),
         }),
+        ...(projectKey ? { defaultProject: projectKey } : {}),
+        // Issue keys are unique on a site, and a new issue names its project, so the project key is left out.
+        storeScope: `jira:${endpoint(baseUrl)}`.toLowerCase(),
         scope: `jira:${baseUrl.replace(/^https?:\/\/(?:[^/@]*@)?/, "").replace(/\/$/, "")}${projectKey ? `/${projectKey}` : ""}`,
       };
     },
@@ -204,6 +224,7 @@ export const PROVIDERS: readonly ProviderSpec[] = [
           ...(fetch ? { fetch } : {}),
         }),
         scope: `azure-devops:${organization}/${project}`,
+        storeScope: `azure-devops:${organization}/${project}`.toLowerCase(),
       };
     },
   },
@@ -228,7 +249,7 @@ export function selectProvider(env: Env, requested: string | undefined): Provide
 }
 
 export function connect(env: Env, options: { demo?: boolean; provider?: string | undefined; fetch?: WorkFetch | undefined } = {}): Connection {
-  if (options.demo) return { adapter: demoAdapter(), scope: "demo", demo: true };
+  if (options.demo) return { adapter: demoAdapter(), scope: "demo", storeScope: "demo", demo: true };
   const spec = selectProvider(env, options.provider);
   const missing = spec.missing(env);
   if (missing.length) throw new ConfigError(`${spec.label} still needs ${missing.join(", ")}.`);
@@ -257,11 +278,25 @@ export function itemId(connection: Connection, input: string): string {
   return number!;
 }
 
-/** Removes every configured credential from text that is about to leave the process. */
-export function redactor(env: Env): (text: string) => string {
+export interface Redactor {
+  /** Removes every configured credential from plain text. */
+  text(value: string): string;
+  /** Does the same in every string of a structure. Use it before serializing, because JSON escapes quotes and backslashes. */
+  value<T>(value: T): T;
+}
+
+export function redactor(env: Env): Redactor {
   const secrets = PROVIDERS.flatMap((spec) => spec.variables)
     .filter((variable) => variable.secret)
     .flatMap((variable) => [variable.name, ...(variable.aliases ?? [])].map((name) => read(env, name)))
-    .filter((value): value is string => value !== undefined && value.length >= 6);
-  return (text) => secrets.reduce((result, secret) => result.replaceAll(secret, "[redacted]"), text);
+    .filter((value): value is string => value !== undefined)
+    // Providers may quote a request inside their error message, where the credential is escaped once more.
+    .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)])
+    .sort((left, right) => right.length - left.length);
+  const text = (value: string): string => secrets.reduce((result, secret) => result.replaceAll(secret, "[redacted]"), value);
+  const value = (entry: unknown): unknown => typeof entry === "string" ? text(entry)
+    : Array.isArray(entry) ? entry.map(value)
+      : typeof entry === "object" && entry !== null ? Object.fromEntries(Object.entries(entry).map(([key, inner]) => [key, value(inner)]))
+        : entry;
+  return { text, value: value as Redactor["value"] };
 }

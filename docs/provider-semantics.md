@@ -20,7 +20,7 @@ GitLab Issues has an opened/closed lifecycle, Markdown descriptions and notes, n
 
 GitLab creates missing labels as a side effect of issue writes. Work SDK rejects unknown labels by default and requires `allowCreateLabels: true` for that behavior. Multiple assignees are tier-dependent and remain disabled unless `multipleAssignees: true` is configured. Bug, story, epic, and subtask mappings must be explicit through `issueTypeByKind`; the adapter never silently flattens them.
 
-GitLab executes quick actions found in notes and descriptions. A comment that was not stored unchanged because of them is reported as a failure, never as a normal comment.
+GitLab executes quick actions such as `/close` found in notes and descriptions. That would be a second change nobody approved, so the adapter refuses text with a line that starts with such a command before it sends anything. This includes lines in code blocks, because only GitLab's own parser knows for certain which ones it runs.
 
 GitLab does not expose an atomic issue revision precondition through the REST issue endpoint. The adapter re-reads and compares an opaque revision immediately before an update, but a small race window remains between that read and the PUT request. Closed-state creation is rejected because GitLab's documented create endpoint does not accept the update-only `state_event` parameter.
 

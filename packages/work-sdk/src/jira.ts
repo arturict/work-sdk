@@ -1,5 +1,5 @@
 import { WorkConflictError, WorkValidationError } from "./errors.js";
-import { httpError, providerFetch, readBody, throwIfAborted, type WorkFetch } from "./http.js";
+import { httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, type WorkFetch } from "./http.js";
 import { fingerprint } from "./internal.js";
 import { jiraKind, jiraPriority, jiraState } from "./mapping.js";
 import type {
@@ -105,6 +105,7 @@ function jiraRevision(value: JiraIssue): string {
 }
 
 function mapIssue(value: JiraIssue, siteUrl: string | undefined): WorkItem {
+  requireFields("jira", "Jira", value, ["key", "fields"]);
   return {
     id: value.key, identifier: value.key, provider: "jira", kind: jiraKind(value), title: value.fields.summary,
     ...(value.fields.description ? { description: adfText(value.fields.description) } : {}), state: jiraState(value),
@@ -120,6 +121,7 @@ function mapIssue(value: JiraIssue, siteUrl: string | undefined): WorkItem {
 }
 
 function mapComment(value: JiraComment): WorkComment {
+  requireFields("jira", "Jira", value, ["id", "created"]);
   return {
     id: value.id, body: adfText(value.body), ...(value.author ? { author: jiraUser(value.author) } : {}),
     createdAt: value.created, ...(value.updated ? { updatedAt: value.updated } : {}), ...(value.self ? { url: value.self } : {}), raw: value,
@@ -237,7 +239,7 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
         ? undefined
         : new Set(Array.isArray(input.state) ? input.state : [input.state]);
       return {
-        items: data.issues
+        items: requireList("jira", "Jira", data?.issues)
           .map((item) => mapIssue(item, site))
           .filter((item) => requestedStates?.has(item.state) ?? true),
         ...(!data.isLast && data.nextPageToken ? { nextCursor: data.nextPageToken } : {}),
@@ -260,6 +262,7 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
       const created = await request<{ id: string; key: string; self: string }>("/rest/api/3/issue", {
         method: "POST", body: JSON.stringify({ fields }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
       });
+      requireFields("jira", "Jira", created, ["key"]);
       if (input.state !== undefined) await transition(created.key, input.state, callOptions?.signal);
       return get(created.key, callOptions?.signal);
     },

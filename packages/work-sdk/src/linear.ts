@@ -8,7 +8,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { providerFetch, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
+import { providerFetch, requireFields, retryAfterMs, throwIfAborted, type WorkFetch } from "./http.js";
 import { fingerprint } from "./internal.js";
 import { linearPriority, linearState } from "./mapping.js";
 import type {
@@ -78,6 +78,7 @@ function revision(value: LinearIssue): string {
 }
 
 function mapIssue(value: LinearIssue): WorkItem {
+  requireFields("linear", "Linear", value, ["id", "identifier", "title"]);
   return {
     id: value.id, identifier: value.identifier, provider: "linear", kind: mapKind(value), title: value.title,
     ...(value.description == null ? {} : { description: value.description }), state: linearState(value.state),
@@ -93,6 +94,7 @@ function mapIssue(value: LinearIssue): WorkItem {
 }
 
 function mapComment(value: LinearComment): WorkComment {
+  requireFields("linear", "Linear", value, ["id", "createdAt"]);
   return {
     id: value.id, body: value.body, ...(value.user ? { author: mapUser(value.user) } : {}), createdAt: value.createdAt,
     ...(value.updatedAt ? { updatedAt: value.updatedAt } : {}), ...(value.url ? { url: value.url } : {}), raw: value,
