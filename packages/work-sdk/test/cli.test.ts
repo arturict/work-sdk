@@ -6,7 +6,8 @@ import { ConfigError, connect, type Env, itemId, selectProvider } from "../src/c
 import { FileIdempotencyStore } from "../src/cli/file-store.js";
 import type { CliIo } from "../src/cli/io.js";
 import { safeText } from "../src/cli/render.js";
-import { EXIT, runCli } from "../src/cli/run.js";
+import { EXIT } from "../src/cli/failure.js";
+import { runCli } from "../src/cli/run.js";
 import type { CommitResult } from "../src/index.js";
 import { workItemFixture } from "../src/testing.js";
 

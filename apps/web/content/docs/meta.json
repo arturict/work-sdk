@@ -19,6 +19,7 @@
     "reference/client",
     "reference/errors",
     "---Guides---",
+    "guides/mcp",
     "guides/agents",
     "guides/testing"
   ]

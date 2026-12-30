@@ -1,0 +1,53 @@
+import { WorkError } from "../errors.js";
+import { ConfigError } from "./connection.js";
+import { safeText } from "./render.js";
+
+export const EXIT = { done: 0, failed: 1, usage: 2, unconfirmed: 3, conflict: 4, ambiguous: 5 } as const;
+
+/** The result of one command, in both output formats. */
+export interface Outcome {
+  code: number;
+  json: unknown;
+  text: string;
+}
+
+export class UsageError extends Error {
+  override readonly name = "UsageError";
+}
+
+export function failure(error: unknown): Outcome {
+  if (error instanceof UsageError || error instanceof ConfigError) {
+    const code = error instanceof UsageError ? "usage" : "configuration";
+    return { code: EXIT.usage, json: { error: { code, message: error.message } }, text: `${error.message}${code === "usage" ? "\nSee work-sdk --help" : ""}` };
+  }
+  if (!(error instanceof WorkError)) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { code: EXIT.failed, json: { error: { code: "unexpected", message } }, text: message };
+  }
+  const cause = error.cause instanceof WorkError ? error.cause : undefined;
+  const advice = {
+    conflict: "Nothing was written. Read the item again, then preview the change again.",
+    in_flight: "Another process claimed this idempotency key. If that process died, check the item, then use a new key.",
+    ambiguous: "The write may have reached the provider. Look at the item before trying again.",
+  }[error.code as string];
+  const code = error.code === "conflict" || error.code === "in_flight" ? EXIT.conflict : error.code === "ambiguous" ? EXIT.ambiguous : EXIT.failed;
+  return {
+    code,
+    json: {
+      error: {
+        code: error.code,
+        message: error.message,
+        ...(error.provider === undefined ? {} : { provider: error.provider }),
+        ...(error.status === undefined ? {} : { status: error.status }),
+        ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
+        ...(cause ? { cause: { code: cause.code, message: cause.message, ...(cause.status === undefined ? {} : { status: cause.status }) } } : {}),
+        ...(advice ? { advice } : {}),
+      },
+    },
+    text: [
+      `${error.message} (${error.code})`,
+      ...(cause ? [`Cause: ${cause.message} (${cause.code})`] : []),
+      ...(advice ? [advice] : []),
+    ].map(safeText).join("\n"),
+  };
+}

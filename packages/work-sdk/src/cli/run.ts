@@ -1,20 +1,19 @@
 import { readFileSync } from "node:fs";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { createWorkClient } from "../client.js";
-import { WorkConflictError, WorkError } from "../errors.js";
+import { WorkConflictError } from "../errors.js";
 import type {
   CommitResult, CreateWorkItemInput, ListWorkItemsInput, PreparedWorkChange, UpdateWorkItemInput,
   WorkItemKind, WorkItemPriority, WorkItemState,
 } from "../types.js";
 import { type Connection, ConfigError, connect, isReadOnly, itemId, redactor } from "./connection.js";
 import { doctor, renderDoctor } from "./doctor.js";
+import { EXIT, failure, type Outcome, UsageError } from "./failure.js";
 import { FileIdempotencyStore, stateDirectory } from "./file-store.js";
 import { HELP } from "./help.js";
 import type { CliIo } from "./io.js";
-import { renderChange, renderItem, renderList, renderReceipt, safeText, withoutRaw } from "./render.js";
+import { renderChange, renderItem, renderList, renderReceipt, withoutRaw } from "./render.js";
 import { VERSION } from "./version.js";
-
-export const EXIT = { done: 0, failed: 1, usage: 2, unconfirmed: 3, conflict: 4, ambiguous: 5 } as const;
 
 const STATES: readonly WorkItemState[] = ["backlog", "unstarted", "started", "completed", "canceled", "unknown"];
 const STATE_GROUPS: Readonly<Record<string, readonly WorkItemState[]>> = {
@@ -46,11 +45,8 @@ const COMMANDS: Readonly<Record<string, { options: Options; id: boolean }>> = {
   },
   comment: { id: true, options: { ...WRITE, body: text, "body-file": text } },
   doctor: { id: false, options: {} },
+  mcp: { id: false, options: { "read-only": flag } },
 };
-
-class UsageError extends Error {
-  override readonly name = "UsageError";
-}
 
 /** Typed access to the parsed flags of one command. */
 class Flags {
@@ -151,12 +147,6 @@ async function updateInput(io: CliIo, flags: Flags): Promise<UpdateWorkItemInput
   return input;
 }
 
-interface Outcome {
-  code: number;
-  json: unknown;
-  text: string;
-}
-
 type WriteStatus = "preview" | "unconfirmed" | "unchanged" | "committed" | "replayed";
 
 async function write(io: CliIo, flags: Flags, connection: Connection, change: PreparedWorkChange, commit: (change: PreparedWorkChange, acceptWarnings: boolean) => Promise<CommitResult>): Promise<Outcome> {
@@ -214,6 +204,13 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
   }
 
   const connection = connect(io.env, { demo: flags.on("demo"), provider, fetch: io.fetch });
+  if (command === "mcp") {
+    // Loaded on demand, because the protocol code is larger than everything else together.
+    const { serveMcp } = await import("./mcp.js");
+    serveMcp(io, connection, { readOnly: flags.on("read-only"), timeoutMs });
+    // stdout belongs to the protocol from here on.
+    return { code: EXIT.done, json: undefined, text: "" };
+  }
   const key = flags.text("idempotency-key");
   const client = createWorkClient({
     adapter: connection.adapter,
@@ -244,43 +241,6 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
   }
   return write(io, flags, connection, change, (prepared, acceptWarnings) =>
     client.commit(prepared, { acceptWarnings, ...call(), ...(key === undefined ? {} : { idempotencyKey: key }) }));
-}
-
-function failure(error: unknown): Outcome {
-  if (error instanceof UsageError || error instanceof ConfigError) {
-    const code = error instanceof UsageError ? "usage" : "configuration";
-    return { code: EXIT.usage, json: { error: { code, message: error.message } }, text: `${error.message}${code === "usage" ? "\nSee work-sdk --help" : ""}` };
-  }
-  if (!(error instanceof WorkError)) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { code: EXIT.failed, json: { error: { code: "unexpected", message } }, text: message };
-  }
-  const cause = error.cause instanceof WorkError ? error.cause : undefined;
-  const advice = {
-    conflict: "Nothing was written. Preview the change again.",
-    in_flight: "Another process claimed this idempotency key. If that process died, check the item, then use a new key.",
-    ambiguous: "The write may have reached the provider. Look at the item before trying again.",
-  }[error.code as string];
-  const code = error.code === "conflict" || error.code === "in_flight" ? EXIT.conflict : error.code === "ambiguous" ? EXIT.ambiguous : EXIT.failed;
-  return {
-    code,
-    json: {
-      error: {
-        code: error.code,
-        message: error.message,
-        ...(error.provider === undefined ? {} : { provider: error.provider }),
-        ...(error.status === undefined ? {} : { status: error.status }),
-        ...(error.retryAfterMs === undefined ? {} : { retryAfterMs: error.retryAfterMs }),
-        ...(cause ? { cause: { code: cause.code, message: cause.message, ...(cause.status === undefined ? {} : { status: cause.status }) } } : {}),
-        ...(advice ? { advice } : {}),
-      },
-    },
-    text: [
-      `${error.message} (${error.code})`,
-      ...(cause ? [`Cause: ${cause.message} (${cause.code})`] : []),
-      ...(advice ? [advice] : []),
-    ].map(safeText).join("\n"),
-  };
 }
 
 /** Runs one command and returns its exit code. All output is redacted here, so no path can print a credential. */
@@ -318,7 +278,7 @@ export async function runCli(argv: readonly string[], unsafeIo: CliIo): Promise<
       return outcome.code;
     }
   }
-  io.stdout(json ? JSON.stringify(outcome.json, null, 2) : outcome.text);
+  if (outcome.json !== undefined) io.stdout(json ? JSON.stringify(outcome.json, null, 2) : outcome.text);
   return outcome.code;
 }
 
