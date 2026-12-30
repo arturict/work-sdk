@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -46,8 +46,25 @@ try {
     });
   `);
   execFileSync(process.execPath, ["smoke.cjs"], { cwd: temp, stdio: "pipe" });
+  // The command must work in an empty directory, without provider variables and without a prompt.
+  const bin = join(temp, "node_modules", "work-sdk", "dist", "cli", "main.js");
+  const clean = { PATH: process.env.PATH };
+  const cli = (...args) => spawnSync(process.execPath, [bin, ...args], { cwd: temp, encoding: "utf8", env: clean, input: "" });
+  const expectCli = (args, code, pattern) => {
+    const result = cli(...args);
+    if (result.status !== code || !pattern.test(result.stdout + result.stderr)) {
+      throw new Error(`work-sdk ${args.join(" ")} exited with ${result.status}:\n${result.stdout}${result.stderr}`);
+    }
+  };
   const manifest = JSON.parse(readFileSync(join(temp, "node_modules", "work-sdk", "package.json"), "utf8"));
   if (manifest.name !== "work-sdk") throw new Error("Packed manifest has the wrong name");
+  if (manifest.dependencies) throw new Error("The library must not gain runtime dependencies");
+  expectCli(["--version"], 0, new RegExp(`^${manifest.version}\\s*$`));
+  expectCli(["list", "--demo"], 0, /DEMO-1/);
+  expectCli(["update", "DEMO-1", "--state", "completed", "--demo"], 3, /Nothing was written/);
+  expectCli(["comment", "DEMO-1", "--body", "Hi", "--demo", "--yes", "--json"], 0, /"status": "committed"/);
+  expectCli(["doctor"], 2, /GITHUB_REPOSITORY/);
+  execFileSync(npm, [...npmPrefix, "exec", "--offline", "--", "work-sdk", "list", "--demo"], { cwd: temp, stdio: "pipe" });
   console.log(`Packed consumer smoke passed for ${manifest.name}@${manifest.version}`);
 } finally {
   rmSync(temp, { recursive: true, force: true });

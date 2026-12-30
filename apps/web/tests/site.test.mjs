@@ -215,6 +215,7 @@ test("documentation content is MDX-sourced with generated navigation, search, an
     "providers/linear",
     "providers/jira",
     "providers/azure-devops",
+    "reference/cli",
     "reference/client",
     "reference/errors",
     "guides/agents",

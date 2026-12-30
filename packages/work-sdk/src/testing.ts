@@ -92,6 +92,8 @@ export interface MemoryWorkAdapterOptions {
   capabilities?: Partial<WorkCapabilities>;
   items?: readonly WorkItem[];
   now?: () => Date;
+  /** Prefix of identifiers for created items. Defaults to `MEM`. */
+  identifierPrefix?: string;
 }
 
 function unsupported(provider: WorkProvider, operation: string): never {
@@ -112,6 +114,12 @@ function pageOffset(cursor: string | undefined): number {
 function revisionAfter(revision: string): string {
   const numeric = Number(revision);
   return Number.isFinite(numeric) ? String(numeric + 1) : `${revision}:next`;
+}
+
+const CANONICAL_STATES: readonly string[] = ["backlog", "unstarted", "started", "completed", "canceled", "unknown"];
+
+function canonicalState(name: string): WorkItem["state"] {
+  return CANONICAL_STATES.includes(name) ? name as WorkItem["state"] : "unknown";
 }
 
 function cloneItem(item: WorkItem): WorkItem {
@@ -200,16 +208,14 @@ export function memoryWorkAdapter(options: MemoryWorkAdapterOptions = {}): Memor
       const timestamp = now().toISOString();
       const item = workItemFixture({
         id: `item-${sequence}`,
-        identifier: `MEM-${sequence}`,
+        identifier: `${options.identifierPrefix ?? "MEM"}-${sequence}`,
         provider,
         title: input.title,
         ...(input.description !== undefined ? { description: input.description } : {}),
         kind: input.kind ?? "issue",
         state: input.state === undefined
           ? "unstarted"
-          : ["backlog", "unstarted", "started", "completed", "canceled", "unknown"].includes(input.state)
-            ? input.state as WorkItem["state"]
-            : "unknown",
+          : canonicalState(input.state),
         stateName: input.state ?? "Todo",
         priority: input.priority ?? "none",
         ...(input.project ? { project: { id: input.project, key: input.project, name: input.project, provider } } : {}),
@@ -247,7 +253,7 @@ export function memoryWorkAdapter(options: MemoryWorkAdapterOptions = {}): Memor
       if (input.description === null) delete next.description;
       else if (input.description !== undefined) next.description = input.description;
       if (input.state !== undefined) {
-        next.state = "unknown";
+        next.state = canonicalState(input.state);
         next.stateName = input.state;
       }
       if (input.priority !== undefined) next.priority = input.priority;
