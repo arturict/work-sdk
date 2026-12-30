@@ -14,7 +14,7 @@ keywords:
 | --- | --- | --- |
 | `WorkAuthenticationError` | authentication | Refresh or replace credentials; do not blind-retry. |
 | `WorkAuthorizationError` | authorization | Request scope/permission or remove the action. |
-| `WorkNotFoundError` | not_found | Verify target and visibility. |
+| `WorkNotFoundError` | not_found | Verify target and visibility. A deleted item (410) counts as well. |
 | `WorkRateLimitError` | rate_limit | Retry after the supplied delay with jitter. |
 | `WorkConflictError` | conflict | Re-read, prepare a new plan, request approval again. |
 | `WorkInFlightError` | in_flight | Wait for the current claim owner, then reuse the same key. |
@@ -22,6 +22,8 @@ keywords:
 | `WorkUnsupportedError` | unsupported | Change the tool schema or provider strategy. |
 | `WorkValidationError` | validation | Fix input; retrying unchanged input is wrong. |
 | `WorkError` | provider / network | Inspect cause and provider policy. |
+
+When a provider refuses the content of a request (400 or 422), the message of `WorkValidationError` includes its reason, up to 300 characters. The complete answer is in `details`.
 
 ## Shared fields [#fields]
 
@@ -99,6 +101,6 @@ The same applies to a custom `fetch` that repeats failed writes by itself: the b
 
 ## Logging and redaction [#redaction]
 
-Log class, code, provider, status, retry delay, and a correlation ID. Treat `details` and `cause` as potentially sensitive because providers can echo field values or request context. Never log adapter options or authorization headers.
+Log class, code, provider, status, retry delay, and a correlation ID. Treat `message`, `details`, and `cause` as potentially sensitive because providers can echo field values or request context. Never log adapter options or authorization headers.
 
 <DocsNext href="/docs/guides/agents" label="Agent integration" description="Turn the client into narrow, policy-aware tools." />

@@ -83,7 +83,7 @@ If the answer of the provider gets lost, the command looks for the comment on th
 A person has to look at the item first. Then:
 
 - **The write arrived.** Nothing is left to do. Leave the key as it is, so that no later run sends again.
-- **The write did not arrive.** Run the same command with the same key and the same content again and add `--retry-unknown`. It releases the key and sends once more.
+- **The write did not arrive.** For a new item, look at the newest ones and wait a few seconds first, because lists can lag behind. Then run the same command with the same key and the same content again and add `--retry-unknown`. It releases the key and sends once more.
 
 When the provider refuses a write, for example because of missing permissions, nothing was written and the key stays free.
 

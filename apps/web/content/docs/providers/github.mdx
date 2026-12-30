@@ -81,6 +81,8 @@ The returned receipt is narrowed to `UpdateCommitResult`. GitHub cannot atomical
 - GitHub Projects fields are outside the portable issue contract.
 - Organization-specific metadata remains available through `raw` for reads.
 - An issue that was transferred to another repository fails with `WorkNotFoundError` instead of following the redirect.
+- A deleted issue, and any issue in a repository with issues turned off, fails with `WorkNotFoundError`. The message has GitHub's reason.
+- A new issue can take several seconds to appear in `list`. In a test it took three to five. `get` finds it at once.
 - Repository rules and token permissions can reject an action even when the adapter capability is true.
 
 <DocsNext href="/docs/providers/gitlab" label="GitLab" description="Configure GitLab.com or Self-Managed with guarded labels and issue-type mappings." />

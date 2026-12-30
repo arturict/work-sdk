@@ -85,6 +85,7 @@ const azure: WebhookSource = {
 
 Limits to know about:
 
+- One action can cause several deliveries. GitHub, for example, sent both `closed` and `status_changed` for one closed issue in our test, and both become `item.updated`.
 - An empty `changes` list does not mean that nothing changed. GitHub reports previous values only for edited text.
 - Linear reports state, assignee, and label changes as ids. Jira reports states by name.
 - GitLab sends no event when an issue is deleted. Azure DevOps sends none when a comment is edited or deleted.
@@ -108,4 +109,4 @@ The [idempotency store](/docs/concepts/safe-writes) must be durable and shared i
 
 ## Tested against [#tested]
 
-The signature checks pass the test vectors published by GitHub, Atlassian, and the Standard Webhooks specification that GitLab follows. Normalization is tested with payloads shortened from each provider's documentation. No deliveries from real accounts have been recorded yet.
+The signature checks pass the test vectors published by GitHub, Atlassian, and the Standard Webhooks specification that GitLab follows. Normalization is tested with payloads shortened from each provider's documentation. For GitHub, `issues` and `issue_comment` deliveries from a real repository were verified as well. No real deliveries from the other four providers have been checked yet.

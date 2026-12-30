@@ -260,6 +260,26 @@ describe("prepare and commit", () => {
     expect(attempts).toBe(1);
   });
 
+  it("says that a comment sent today may have been deleted since", async () => {
+    const { connection } = memory();
+    const session = await open(connection);
+    const plans = [(await session.call("prepare_comment", { id: "1", body: "Done" })).data, (await session.call("prepare_comment", { id: "1", body: "Done" })).data];
+    const answers = [];
+    for (const plan of plans) answers.push((await session.call("commit", { plan_id: plan.plan_id, summary: plan.summary })).data);
+    expect(answers[1]).toMatchObject({ status: "already_done", note: expect.stringMatching(/sent within the last 24 hours.*somebody deleted it/) });
+  });
+
+  it("tells the agent to finish one plan per item before the next", async () => {
+    const { connection } = memory();
+    const session = await open(connection);
+    await session.call("get", { id: "1" });
+    const [update, comment] = [(await session.call("prepare_update", { id: "1", title: "New" })).data, (await session.call("prepare_comment", { id: "1", body: "Done" })).data];
+    expect(update.next).toContain("Prepare another change to this item only after that commit.");
+    expect((await session.call("prepare_create", { title: "Other" })).data.next).not.toContain("this item");
+    await session.call("commit", { plan_id: update.plan_id, summary: update.summary });
+    expect((await session.call("commit", { plan_id: comment.plan_id, summary: comment.summary })).data.error.code).toBe("conflict");
+  });
+
   it("shares receipts with other sessions for a day", async () => {
     const { adapter, connection } = memory();
     const [first, second] = [await open(connection), await open(connection)];
@@ -269,7 +289,7 @@ describe("prepare and commit", () => {
     };
     const created = await create(first);
     expect(created.status).toBe("committed");
-    expect(await create(second)).toMatchObject({ status: "already_done", item: { id: created.item.id } });
+    expect(await create(second)).toMatchObject({ status: "already_done", item: { id: created.item.id }, note: expect.stringContaining("already created within the last 24 hours") });
     // Both sessions prepared the comment before either posted it, so only the shared receipt can stop the second one.
     const plans = [(await first.call("prepare_comment", { id: "1", body: "Done" })).data, (await second.call("prepare_comment", { id: "1", body: "Done" })).data];
     const statuses = [];

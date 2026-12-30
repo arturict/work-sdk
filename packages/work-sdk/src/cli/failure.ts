@@ -26,13 +26,19 @@ export function failure(error: unknown, options: { hasKey?: boolean } = {}): Out
     return { code: EXIT.failed, json: { error: { code: "unexpected", message } }, text: message };
   }
   const cause = error.cause instanceof WorkError ? error.cause : undefined;
-  const candidates = error.code === "ambiguous" ? (error.details as { candidates?: WorkComment[] } | undefined)?.candidates : undefined;
+  const details = (typeof error.details === "object" ? error.details : undefined) as { candidates?: WorkComment[]; action?: string; idempotencyKey?: string } | null | undefined;
+  const candidates = error.code === "ambiguous" ? details?.candidates : undefined;
+  const retry = (condition: string, purpose: string) => options.hasKey ? ` ${condition}, add --retry-unknown to ${purpose}.` : "";
   const advice = {
-    conflict: "Nothing was written. Read the item again, then preview the change again.",
-    in_flight: "Another process is writing with this idempotency key right now. Wait for it, then run the command again.",
+    conflict: details?.idempotencyKey === undefined
+      ? "Nothing was written. Read the item again, then preview the change again."
+      : "Nothing was written. This idempotency key already belongs to a write with other content. Use another key for this one.",
+    in_flight: "Another process is sending the same write right now. Wait for it, then try again.",
     ambiguous: candidates?.length
-      ? `A comment with the same text is already on the item. If it is the one you sent, nothing is left to do.${options.hasKey ? " If it is not, add --retry-unknown to send yours." : ""}`
-      : `The write may have reached the provider. Look at the item before trying again.${options.hasKey ? " If nothing is there, add --retry-unknown to send it again." : ""}`,
+      ? `A comment with the same text is already on the item. If it is the one you sent, nothing is left to do.${retry("If it is not", "send yours")}`
+      : details?.action === "create"
+        ? `The item may exist already. Look at the newest items before trying again. A new one can take several seconds to appear in lists.${retry("If it is not there", "create it")}`
+        : `The write may have reached the provider. Look at the item before trying again.${retry("If nothing is there", "send it again")}`,
   }[error.code as string] ?? (error.notApplied ? "Nothing was written." : undefined);
   const code = error.code === "conflict" || error.code === "in_flight" ? EXIT.conflict : error.code === "ambiguous" ? EXIT.ambiguous : EXIT.failed;
   return {

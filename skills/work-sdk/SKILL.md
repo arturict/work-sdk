@@ -78,7 +78,7 @@ claude mcp add work-sdk -- npx -y work-sdk mcp
 codex mcp add work-sdk -- npx -y work-sdk mcp
 ```
 
-Add `--read-only` when no writes are needed. Read an item with `get` before you prepare an update of it. Call a prepare tool, check its `diff`, then call `commit` with the `plan_id` and the exact `summary` it returned. If `prepare_comment` answers `duplicate`, the comment is already there: tell the user and do not reword it to get it through. If the error code is `conflict`, somebody changed the item: read it with `get`, fold their change into yours, and prepare again. If it is `ambiguous`, stop and tell the user.
+Add `--read-only` when no writes are needed. Read an item with `get` before you prepare an update of it. Call a prepare tool, check its `diff`, then call `commit` with the `plan_id` and the exact `summary` it returned. A commit makes other plans for the same item stale, so finish one before you prepare the next. If `prepare_comment` answers `duplicate`, the comment is already there: tell the user and do not reword it to get it through. If the error code is `conflict`, somebody changed the item: read it with `get`, fold their change into yours, and prepare again. If it is `ambiguous`, stop and tell the user.
 
 ## Library
 

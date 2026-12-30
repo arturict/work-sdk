@@ -107,6 +107,26 @@ export async function providerFetch(
   return response;
 }
 
+/** The texts in an error body. Providers send a string, a list, records with a message or a field and code, or texts by field. */
+function errorTexts(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(errorTexts);
+  if (typeof value !== "object" || value === null) return [];
+  const { message, field, code } = value as Record<string, unknown>;
+  if (typeof message === "string" && message) return [message];
+  if (typeof code === "string") return [typeof field === "string" ? `${field} ${code}` : code];
+  return Object.entries(value).flatMap(([name, inner]) => errorTexts(inner).map((text) => `${name}: ${text}`));
+}
+
+/** What the provider says about a refusal, as one short line. An HTML page or an unknown shape says nothing. */
+function reason(details: unknown): string {
+  if (typeof details !== "object" || details === null) return "";
+  const { message, error, errorMessages, errors } = details as Record<string, unknown>;
+  const texts = [message, error, errorMessages, errors].flatMap(errorTexts).map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const line = [...new Set(texts)].join("; ");
+  return line && `: ${line.length > 300 ? `${line.slice(0, 299)}…` : line}`;
+}
+
 /** Maps a non-successful HTTP response to the normalized error taxonomy. */
 export function httpError(provider: WorkProvider, response: Response, details: unknown, mapping: HttpErrorMapping): never {
   const { label } = mapping;
@@ -118,12 +138,14 @@ export function httpError(provider: WorkProvider, response: Response, details: u
       throw new WorkAuthorizationError(`${label} denied the operation`, common);
     case 404:
       throw new WorkNotFoundError(mapping.notFound ?? `${label} resource was not found`, common);
+    case 410:
+      throw new WorkNotFoundError(`${label} reports that this no longer exists${reason(details)}`, common);
     case 409:
     case 412:
       throw new WorkConflictError(mapping.conflict ?? `${label} reported a conflict`, common);
     case 400:
     case 422:
-      throw new WorkValidationError(`${label} rejected the request`, common);
+      throw new WorkValidationError(`${label} rejected the request${reason(details)}`, common);
     case 429: {
       const retry = (mapping.retryAfterMs ?? retryAfterMs)(response);
       throw new WorkRateLimitError(`${label} rate limit exceeded`, { ...common, ...(retry === undefined ? {} : { retryAfterMs: retry }) });
