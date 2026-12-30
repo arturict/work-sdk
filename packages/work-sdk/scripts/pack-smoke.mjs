@@ -87,8 +87,13 @@ try {
   expectCli(["doctor"], 2, /GITHUB_REPOSITORY/);
   execFileSync(npm, [...npmPrefix, "exec", "--offline", "--", "work-sdk", "list", "--demo"], { cwd: temp, stdio: "pipe" });
   await smokeMcp(bin, clean);
+  // The first sample in the README promises to run as it is.
+  const [, sample] = readFileSync(join(temp, "node_modules", "work-sdk", "README.md"), "utf8").match(/```js\n([\s\S]*?)```/);
+  writeFileSync(join(temp, "demo.mjs"), sample);
+  const demo = execFileSync(process.execPath, ["demo.mjs"], { cwd: temp, encoding: "utf8", env: clean });
+  if (!/completed[\s\S]*WorkConflictError/.test(demo)) throw new Error(`The README sample printed:\n${demo}`);
   // Agents run the documented commands literally. --help parses all flags but executes nothing.
-  for (const document of ["skills/work-sdk/SKILL.md", "apps/web/content/docs/reference/cli.mdx", "apps/web/content/docs/guides/mcp.mdx"]) {
+  for (const document of ["README.md", "skills/work-sdk/SKILL.md", "apps/web/content/docs/reference/cli.mdx", "apps/web/content/docs/guides/mcp.mdx"]) {
     const commands = [...readFileSync(resolve(cwd, "../..", document), "utf8").matchAll(/npx (?:-y )?work-sdk ([^\n`]+)/g)];
     if (!commands.length) throw new Error(`${document} contains no commands`);
     for (const [, line] of commands) {
