@@ -401,7 +401,7 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
             throw new WorkAmbiguousCommitError(undefined, {
               provider: adapter.provider,
               // Nothing was sent now. An earlier commit with this key is the one that is unknown.
-              details: { idempotencyKey: key, earlierAttempt: true },
+              details: { idempotencyKey: key, action: change.action, earlierAttempt: true },
             });
           }
           leaseId = acquired.leaseId;
@@ -425,7 +425,7 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
             if (!targetId) throw new WorkValidationError("Prepared change is missing targetId");
             const current = await adapter.get(targetId, commitOptions.signal ? { signal: commitOptions.signal } : {});
             if (current.revision !== change.expectedRevision) {
-              throw new WorkConflictError(`Expected revision ${change.expectedRevision}, received ${current.revision}`, {
+              throw new WorkConflictError("The item changed after this change was prepared", {
                 provider: adapter.provider,
                 details: { expected: change.expectedRevision, actual: current.revision },
               });
@@ -466,7 +466,7 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
             throw new WorkAmbiguousCommitError(undefined, {
               provider: adapter.provider,
               cause,
-              details: { idempotencyKey: key },
+              details: { idempotencyKey: key, action: change.action },
             });
           }
           throw cause;

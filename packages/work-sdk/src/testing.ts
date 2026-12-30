@@ -254,7 +254,7 @@ export function memoryWorkAdapter(options: MemoryWorkAdapterOptions = {}): Memor
         const input = withAllLabels(changes, current.labels.map((label) => label.name), false);
         if (callOptions?.expectedRevision && callOptions.expectedRevision !== current.revision) {
           throw new WorkConflictError(
-            `Expected revision ${callOptions.expectedRevision}, received ${current.revision}`,
+            "The item changed after this change was prepared",
             { provider, details: { expected: callOptions.expectedRevision, actual: current.revision } },
           );
         }

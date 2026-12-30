@@ -32,6 +32,12 @@ function idempotencyKey(change: PreparedWorkChange): string {
   return change.action === "update" ? change.id : fingerprint({ action: change.action, item: change.current?.id, input: change.input });
 }
 
+const ALREADY_DONE = {
+  create: "This item was already created within the last 24 hours, so nothing was sent again. If it is gone, somebody deleted it.",
+  update: "This plan was already applied, so nothing was sent again.",
+  comment: "The same comment was already sent within the last 24 hours, so nothing was sent again. If it is no longer on the item, somebody deleted it.",
+} as const;
+
 /**
  * Returns a factory for protocol instances. Over stdio there is one for the whole connection. Plans and the memory of
  * what was read belong to an instance, because another agent has not seen them. Receipts live in files and are shared.
@@ -135,7 +141,7 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
       }
       plans.set(change.id, change);
       if (plans.size > MAX_PLANS) plans.delete(plans.keys().next().value!);
-      return { status: "prepared", plan_id: change.id, ...shared, next: "Nothing is written yet. Check the diff, then call commit with this plan_id and summary." };
+      return { status: "prepared", plan_id: change.id, ...shared, next: `Nothing is written yet. Check the diff, then call commit with this plan_id and summary.${change.current ? " Prepare another change to this item only after that commit." : ""}` };
     };
 
     const server = new McpServer({ name: "work-sdk", version: VERSION }, {
@@ -145,6 +151,7 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
         readOnlyReason
           ? `This server is read-only: ${readOnlyReason}.`
           : "Writing takes two calls: a prepare tool returns a diff and a plan_id without writing, then commit applies that plan. "
+            + "Every commit changes its item and makes other plans for that item stale, so finish one plan before you prepare the next one for the same item. "
             + "After a conflict, read the item again with get, then prepare again and check the new diff. If it reports an ambiguous outcome, do not try again; ask the user to look at the item.",
       ].join(" "),
     });
@@ -245,7 +252,7 @@ export function workMcpServer(io: Pick<CliIo, "env">, connection: Connection, op
         summary,
         item: withoutRaw(result.item),
         ...(result.comment ? { comment: withoutRaw(result.comment) } : {}),
-        ...(recovered ? { note: "The answer of the provider was lost, but this comment is on the item. Nothing has to be sent again." } : result.replayed ? { note: "The same write was already applied within the last 24 hours, so nothing was sent again." } : {}),
+        ...(recovered ? { note: "The answer of the provider was lost, but this comment is on the item. Nothing has to be sent again." } : result.replayed ? { note: ALREADY_DONE[change.action] } : {}),
       };
     }));
     return server;
