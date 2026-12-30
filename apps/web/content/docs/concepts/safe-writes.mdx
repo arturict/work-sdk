@@ -63,7 +63,8 @@ The default memory store atomically coordinates retries of one client. Two clien
 
 - **Same key + completed intent** — Return the stored receipt with `replayed: true`.
 - **Same key + active intent** — Fail with `WorkInFlightError`; do not start a second write.
-- **Uncertain provider outcome** — Fail with `WorkAmbiguousCommitError` and require reconciliation.
+- **Uncertain provider outcome** — Fail with `WorkAmbiguousCommitError` and require [reconciliation](/docs/reference/client#reconcile).
+- **Certain refusal** — Fail with the error of the provider and release the key.
 - **Same key + different intent** — Fail with `WorkConflictError` before a provider mutation.
 
 <Callout type="warn">

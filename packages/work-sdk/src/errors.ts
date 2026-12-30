@@ -20,6 +20,8 @@ export interface WorkErrorOptions {
   retryAfterMs?: number;
   cause?: unknown;
   details?: unknown;
+  /** See {@link WorkError.notApplied}. */
+  notApplied?: boolean;
 }
 
 export class WorkError extends Error {
@@ -28,6 +30,11 @@ export class WorkError extends Error {
   readonly status: number | undefined;
   readonly retryAfterMs: number | undefined;
   readonly details: unknown;
+  /**
+   * Set on failed writes of the bundled adapters. `true` means that the provider certainly applied nothing, for
+   * example because it refused the credentials. `false` or `undefined` means that a write may have arrived.
+   */
+  readonly notApplied: boolean | undefined;
 
   constructor(message: string, options: WorkErrorOptions) {
     super(message, { cause: options.cause });
@@ -37,6 +44,7 @@ export class WorkError extends Error {
     this.status = options.status;
     this.retryAfterMs = options.retryAfterMs;
     this.details = options.details;
+    this.notApplied = options.notApplied;
   }
 }
 

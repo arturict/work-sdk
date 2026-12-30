@@ -12,6 +12,9 @@ missing --acquire--> in-flight --complete--> completed
                            +--abandon(retryable)--> missing
                            |
                            `--abandon(ambiguous)--> ambiguous
+                                                        |
+                              resolve(receipt)--> completed
+                              resolve()---------> missing
 ```
 
 - `completed` returns its stored receipt with `replayed: true`.
@@ -46,6 +49,13 @@ interface IdempotencyStore {
     leaseId: string,
     outcome: "retryable" | "ambiguous",
   ): MaybePromise<void>;
+
+  /** Optional. Settles an ambiguous key and returns whether it did. */
+  resolve?(
+    key: string,
+    intentFingerprint: string,
+    result?: CommitResult,
+  ): MaybePromise<boolean>;
 }
 ```
 
@@ -55,22 +65,34 @@ put. A separate `get` followed by `set` is not sufficient.
 
 `complete` must verify that the supplied lease is still active. `abandon` with
 `retryable` deletes or releases only that lease. `abandon` with `ambiguous`
-preserves the intent binding and blocks another mutation.
+preserves the intent binding and blocks another mutation. `resolve` must change a
+record only while it is ambiguous and belongs to the same intent.
 
 ## Error policy
 
 `WorkInFlightError` is retryable after the current owner finishes or a
 store-specific lease expires. Reuse the same business key.
 
-`WorkAmbiguousCommitError` is not retryable. Query the provider using the
-business event, target, timestamp, or returned receipt details. After
-reconciliation, resolve the durable record according to application policy.
+`WorkAmbiguousCommitError` is not retryable. For a comment,
+`client.reconcileComment(change, { idempotencyKey })` looks for it on the item and
+settles the key when it is there. For creates and updates, look at the provider
+yourself. When nothing arrived, `client.releaseUnknown(change, idempotencyKey)`
+frees the key.
 
-Failures during the client's read-only preflight release the claim. Once an
-adapter mutation has been invoked, every thrown outcome is treated as
-ambiguous. This conservative rule also covers multi-step adapters where a
-provider may create or update an item before a later transition or readback
-fails.
+A failure releases the claim only when the provider certainly applied nothing:
+
+- a check before the first mutating request failed;
+- the provider refused the first mutating request with 400, 401, 403, 404, 405,
+  409, 410, 412, 413, 415, 422, or 429, or with a Linear GraphQL error
+  whose code stands for a refusal;
+- the host could not be found or refused the connection.
+
+Everything else is ambiguous: 408, any 5xx, a lost connection, a timeout, and an
+answer the adapter cannot read. In a multi-step operation, any failure after the
+first accepted request is ambiguous too, even a refusal, because a part of it was
+applied. If an item was created, the error names it. Adapters report their
+knowledge in `WorkError.notApplied`. A custom adapter that does not set it keeps
+the old behavior, where every failed mutation is ambiguous.
 
 ## Store requirements
 

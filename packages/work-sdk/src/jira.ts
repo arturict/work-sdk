@@ -1,5 +1,5 @@
 import { WorkConflictError, WorkValidationError } from "./errors.js";
-import { httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, type WorkFetch } from "./http.js";
+import { afterCreate, httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
 import { cursorNumber, fingerprint, pageLimit } from "./internal.js";
 import { jiraKind, jiraPriority, jiraState } from "./mapping.js";
 import type {
@@ -176,7 +176,8 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
     return mapIssue(await request<JiraIssue>(`/rest/api/3/issue/${encodeURIComponent(id)}?fields=${fields}`, { ...(signal ? { signal } : {}) }), site);
   };
 
-  const transition = async (id: string, requested: string, signal?: AbortSignal): Promise<void> => {
+  /** Finds the workflow transition for a state. Throws when there is none or more than one. */
+  const findTransition = async (id: string, requested: string, signal?: AbortSignal): Promise<string> => {
     const result = await request<{ transitions: Array<{ id: string; name: string; to?: { id?: string; name?: string; statusCategory?: { key?: string } } }> }>(
       `/rest/api/3/issue/${encodeURIComponent(id)}/transitions`, { ...(signal ? { signal } : {}) },
     );
@@ -201,7 +202,11 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
     }
     const match = resolved[0];
     if (!match) throw new WorkValidationError(`Jira transition '${requested}' is not available`, { provider: "jira", details: { transitions: result.transitions } });
-    await request(`/rest/api/3/issue/${encodeURIComponent(id)}/transitions`, { method: "POST", body: JSON.stringify({ transition: { id: match.id } }), ...(signal ? { signal } : {}) });
+    return match.id;
+  };
+
+  const applyTransition = async (id: string, transitionId: string, signal?: AbortSignal): Promise<void> => {
+    await request(`/rest/api/3/issue/${encodeURIComponent(id)}/transitions`, { method: "POST", body: JSON.stringify({ transition: { id: transitionId } }), ...(signal ? { signal } : {}) });
   };
 
   return {
@@ -246,58 +251,71 @@ export function jiraWorkAdapter(options: JiraWorkAdapterOptions): WorkAdapter {
       };
     },
     get(id, callOptions) { return get(id, callOptions?.signal); },
-    async create(input: CreateWorkItemInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "jira" });
-      validateAssignees(input.assigneeIds);
-      const project = input.project ?? options.projectKey;
-      if (!project) throw new WorkValidationError("projectKey or input.project is required to create Jira issues", { provider: "jira" });
-      const kindName = input.kind === "bug" ? "Bug" : input.kind === "story" ? "Story" : input.kind === "epic" ? "Epic" : input.kind === "subtask" ? "Subtask" : options.issueType ?? "Task";
-      const fields: Record<string, unknown> = { project: { key: project }, issuetype: { name: kindName }, summary: input.title };
-      if (input.description !== undefined) fields.description = toAdf(input.description);
-      if (input.assigneeIds !== undefined) fields.assignee = input.assigneeIds[0] ? { accountId: input.assigneeIds[0] } : null;
-      if (input.labels !== undefined) fields.labels = input.labels;
-      if (input.priority !== undefined && input.priority !== "none") fields.priority = { name: requirePriorityName(input.priority, options.priorityNameByCanonical) };
-      if (input.parentId !== undefined) fields.parent = { key: input.parentId };
-      const created = await request<{ id: string; key: string; self: string }>("/rest/api/3/issue", {
-        method: "POST", body: JSON.stringify({ fields }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+    create(input: CreateWorkItemInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "jira" });
+        validateAssignees(input.assigneeIds);
+        const project = input.project ?? options.projectKey;
+        if (!project) throw new WorkValidationError("projectKey or input.project is required to create Jira issues", { provider: "jira" });
+        const kindName = input.kind === "bug" ? "Bug" : input.kind === "story" ? "Story" : input.kind === "epic" ? "Epic" : input.kind === "subtask" ? "Subtask" : options.issueType ?? "Task";
+        const fields: Record<string, unknown> = { project: { key: project }, issuetype: { name: kindName }, summary: input.title };
+        if (input.description !== undefined) fields.description = toAdf(input.description);
+        if (input.assigneeIds !== undefined) fields.assignee = input.assigneeIds[0] ? { accountId: input.assigneeIds[0] } : null;
+        if (input.labels !== undefined) fields.labels = input.labels;
+        if (input.priority !== undefined && input.priority !== "none") fields.priority = { name: requirePriorityName(input.priority, options.priorityNameByCanonical) };
+        if (input.parentId !== undefined) fields.parent = { key: input.parentId };
+        const created = await send(() => request<{ id: string; key: string; self: string }>("/rest/api/3/issue", {
+          method: "POST", body: JSON.stringify({ fields }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }));
+        requireFields("jira", "Jira", created, ["key"]);
+        return afterCreate("jira", "Jira", created.key, async () => {
+          if (input.state !== undefined) {
+            const transition = await findTransition(created.key, input.state, callOptions?.signal);
+            await send(() => applyTransition(created.key, transition, callOptions?.signal));
+          }
+          return get(created.key, callOptions?.signal);
+        });
       });
-      requireFields("jira", "Jira", created, ["key"]);
-      if (input.state !== undefined) await transition(created.key, input.state, callOptions?.signal);
-      return get(created.key, callOptions?.signal);
     },
-    async update(id: string, input: UpdateWorkItemInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      validateAssignees(input.assigneeIds);
-      const current = await get(id, callOptions?.signal);
-      if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
-        throw new WorkConflictError("Jira issue changed after it was prepared", { provider: "jira", details: { expected: callOptions.expectedRevision, actual: current.revision } });
-      }
-      const fields: Record<string, unknown> = {};
-      const update: Record<string, unknown> = {};
-      if (input.title !== undefined) fields.summary = input.title;
-      if (input.description !== undefined) fields.description = input.description === null ? null : toAdf(input.description);
-      if (input.assigneeIds !== undefined) fields.assignee = input.assigneeIds[0] ? { accountId: input.assigneeIds[0] } : null;
-      if (input.labels !== undefined) fields.labels = input.labels;
-      if (input.priority !== undefined) fields.priority = input.priority === "none" ? null : { name: requirePriorityName(input.priority, options.priorityNameByCanonical) };
-      if (input.parentId !== undefined) {
-        if (input.parentId === null) update.parent = [{ set: { none: true } }];
-        else fields.parent = { key: input.parentId };
-      }
-      if (Object.keys(fields).length || Object.keys(update).length) await request(`/rest/api/3/issue/${encodeURIComponent(id)}`, {
-        method: "PUT", body: JSON.stringify({ ...(Object.keys(fields).length ? { fields } : {}), ...(Object.keys(update).length ? { update } : {}) }),
-        ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+    update(id: string, input: UpdateWorkItemInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        validateAssignees(input.assigneeIds);
+        const current = await get(id, callOptions?.signal);
+        if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
+          throw new WorkConflictError("Jira issue changed after it was prepared", { provider: "jira", details: { expected: callOptions.expectedRevision, actual: current.revision } });
+        }
+        const fields: Record<string, unknown> = {};
+        const update: Record<string, unknown> = {};
+        if (input.title !== undefined) fields.summary = input.title;
+        if (input.description !== undefined) fields.description = input.description === null ? null : toAdf(input.description);
+        if (input.assigneeIds !== undefined) fields.assignee = input.assigneeIds[0] ? { accountId: input.assigneeIds[0] } : null;
+        if (input.labels !== undefined) fields.labels = input.labels;
+        if (input.priority !== undefined) fields.priority = input.priority === "none" ? null : { name: requirePriorityName(input.priority, options.priorityNameByCanonical) };
+        if (input.parentId !== undefined) {
+          if (input.parentId === null) update.parent = [{ set: { none: true } }];
+          else fields.parent = { key: input.parentId };
+        }
+        // Looked up before the fields are written, so that an impossible state does not leave half an update behind.
+        const transition = input.state === undefined ? undefined : await findTransition(id, input.state, callOptions?.signal);
+        if (Object.keys(fields).length || Object.keys(update).length) await send(() => request(`/rest/api/3/issue/${encodeURIComponent(id)}`, {
+          method: "PUT", body: JSON.stringify({ ...(Object.keys(fields).length ? { fields } : {}), ...(Object.keys(update).length ? { update } : {}) }),
+          ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }));
+        if (transition !== undefined) await send(() => applyTransition(id, transition, callOptions?.signal));
+        return get(id, callOptions?.signal);
       });
-      if (input.state !== undefined) await transition(id, input.state, callOptions?.signal);
-      return get(id, callOptions?.signal);
     },
-    async addComment(id: string, input: AddCommentInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "jira" });
-      const comment = await request<JiraComment>(`/rest/api/3/issue/${encodeURIComponent(id)}/comment`, {
-        method: "POST", body: JSON.stringify({ body: toAdf(input.body) }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+    addComment(id: string, input: AddCommentInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "jira" });
+        const comment = await send(() => request<JiraComment>(`/rest/api/3/issue/${encodeURIComponent(id)}/comment`, {
+          method: "POST", body: JSON.stringify({ body: toAdf(input.body) }), ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }));
+        return mapComment(comment);
       });
-      return mapComment(comment);
     },
     async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {
       throwIfAborted(callOptions?.signal);

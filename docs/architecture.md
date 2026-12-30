@@ -43,7 +43,7 @@ Provider support is explicit. Capabilities cover create, update, comments, listi
 
 ## Idempotency
 
-Idempotency is a core contract because not every provider offers a documented native primitive. The built-in memory store is suitable for scripts and tests. Production distributed systems implement the atomic `acquire → complete | abandon` protocol using a transactional database, compare-and-swap, or conditional durable write. An uncertain provider response becomes an `ambiguous` record and cannot be retried until application reconciliation resolves it.
+Idempotency is a core contract because not every provider offers a documented native primitive. The built-in memory store is suitable for scripts and tests. Production distributed systems implement the atomic `acquire → complete | abandon` protocol using a transactional database, compare-and-swap, or conditional durable write. An uncertain provider response becomes an `ambiguous` record and cannot be retried until reconciliation resolves it. `trackWrites` in `http.ts` decides what is uncertain: every mutating request of an adapter passes through it, and only a refusal of the first one releases the key.
 
 ## Package boundaries
 

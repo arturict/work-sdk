@@ -210,7 +210,9 @@ describe("prepare and commit", () => {
     const session = await open({ ...connection, adapter: lossy });
     const prepare = async () => (await session.call("prepare_comment", { id: "1", body: "Done" })).data;
     const commit = async (plan: Json) => session.call("commit", { plan_id: plan.plan_id, summary: plan.summary });
-    expect((await commit(await prepare())).data.error.code).toBe("ambiguous");
+    const first = (await commit(await prepare())).data;
+    if (arrives) expect(first).toMatchObject({ status: "committed", comment: { body: "Done" }, note: expect.stringContaining("lost") });
+    else expect(first.error.code).toBe("ambiguous");
     const again = await prepare();
     if (arrives) expect(again.status).toBe("duplicate");
     else expect((await commit(again)).data.error.code).toBe("ambiguous");

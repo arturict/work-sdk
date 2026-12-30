@@ -67,6 +67,14 @@ export class FileIdempotencyStore implements IdempotencyStore {
     else this.#replace(key, { ...existing, state: "ambiguous" });
   }
 
+  resolve(key: string, intentFingerprint: string, result?: CommitResult): boolean {
+    const existing = this.#read(key);
+    if (existing?.state !== "ambiguous" || existing.intentFingerprint !== intentFingerprint) return false;
+    if (result) this.#replace(key, { ...existing, state: "completed", result: withoutRaw(result) });
+    else rmSync(this.pathFor(key));
+    return true;
+  }
+
   #read(key: string): FileRecord | undefined {
     try {
       return JSON.parse(readFileSync(this.pathFor(key), "utf8")) as FileRecord;

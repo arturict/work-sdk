@@ -5,7 +5,7 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
-import { httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, type WorkFetch } from "./http.js";
+import { afterCreate, httpError, providerFetch, readBody, requireFields, requireList, throwIfAborted, trackWrites, type WorkFetch } from "./http.js";
 import { cursorNumber, fingerprint, pageLimit, requiredOption } from "./internal.js";
 import { gitlabKind, gitlabState } from "./mapping.js";
 import type {
@@ -442,67 +442,74 @@ export function gitlabWorkAdapter(options: GitLabWorkAdapterOptions): WorkAdapte
       return get(id, callOptions?.signal);
     },
 
-    async create(input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "gitlab" });
-      if (input.project && ![project, project.split("/").at(-1)].includes(input.project)) {
-        throw new WorkValidationError(`GitLab adapter is configured for ${project}, not ${input.project}`, {
-          provider: "gitlab",
-          details: { field: "project", configured: project, received: input.project },
-        });
-      }
-      if (input.state !== undefined && !["open", "opened", "unstarted", "reopen", "reopened"].includes(input.state.toLowerCase())) {
-        throw new WorkUnsupportedError("GitLab cannot atomically create an issue in the requested state", {
-          provider: "gitlab",
-          details: { field: "state", value: input.state },
-        });
-      }
-      const { state: _state, ...createInput } = input;
-      const payload = await payloadFor(createInput, callOptions?.signal);
-      const expectedIssueType = issueType(input.kind);
-      payload.issue_type = expectedIssueType;
-      const { body } = await request<GitLabIssue>(`${projectPath}/issues`, {
-        method: "POST",
-        body: JSON.stringify(payload),
-        ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
-      });
-      const created = await get(String(body.iid), callOptions?.signal);
-      verifyApplied(created, input, expectedIssueType);
-      return created;
-    },
-
-    async update(id, input, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      const current = await get(id, callOptions?.signal);
-      if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
-        throw new WorkConflictError("GitLab issue changed after it was prepared", {
-          provider: "gitlab",
-          details: { expected: callOptions.expectedRevision, actual: current.revision },
-        });
-      }
-      const payload = await payloadFor(input, callOptions?.signal);
-      if (Object.keys(payload).length) {
-        await request(`${projectPath}/issues/${encodeURIComponent(id)}`, {
-          method: "PUT",
+    create(input, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.title.trim()) throw new WorkValidationError("title must not be empty", { provider: "gitlab" });
+        if (input.project && ![project, project.split("/").at(-1)].includes(input.project)) {
+          throw new WorkValidationError(`GitLab adapter is configured for ${project}, not ${input.project}`, {
+            provider: "gitlab",
+            details: { field: "project", configured: project, received: input.project },
+          });
+        }
+        if (input.state !== undefined && !["open", "opened", "unstarted", "reopen", "reopened"].includes(input.state.toLowerCase())) {
+          throw new WorkUnsupportedError("GitLab cannot atomically create an issue in the requested state", {
+            provider: "gitlab",
+            details: { field: "state", value: input.state },
+          });
+        }
+        const { state: _state, ...createInput } = input;
+        const payload = await payloadFor(createInput, callOptions?.signal);
+        const expectedIssueType = issueType(input.kind);
+        payload.issue_type = expectedIssueType;
+        const { body } = await send(() => request<GitLabIssue>(`${projectPath}/issues`, {
+          method: "POST",
           body: JSON.stringify(payload),
           ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
-        });
-      }
-      const updated = Object.keys(payload).length ? await get(id, callOptions?.signal) : current;
-      verifyApplied(updated, input);
-      return updated;
+        }));
+        requireFields("gitlab", "GitLab", body, ["iid"]);
+        const created = await afterCreate("gitlab", "GitLab", `issue #${body.iid}`, () => get(String(body.iid), callOptions?.signal));
+        verifyApplied(created, input, expectedIssueType);
+        return created;
+      });
     },
 
-    async addComment(id: string, input: AddCommentInput, callOptions) {
-      throwIfAborted(callOptions?.signal);
-      if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "gitlab" });
-      rejectQuickActions(input.body, "body");
-      const { body } = await request<Partial<GitLabNote>>(`${projectPath}/issues/${encodeURIComponent(id)}/notes`, {
-        method: "POST",
-        body: JSON.stringify({ body: input.body }),
-        ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+    update(id, input, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        const current = await get(id, callOptions?.signal);
+        if (callOptions?.expectedRevision && current.revision !== callOptions.expectedRevision) {
+          throw new WorkConflictError("GitLab issue changed after it was prepared", {
+            provider: "gitlab",
+            details: { expected: callOptions.expectedRevision, actual: current.revision },
+          });
+        }
+        const payload = await payloadFor(input, callOptions?.signal);
+        if (Object.keys(payload).length) {
+          await send(() => request(`${projectPath}/issues/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: JSON.stringify(payload),
+            ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+          }));
+        }
+        const updated = Object.keys(payload).length ? await get(id, callOptions?.signal) : current;
+        verifyApplied(updated, input);
+        return updated;
       });
-      return mapNote({ body: input.body, ...requireFields("gitlab", "GitLab", body, ["id", "created_at"]) } as GitLabNote);
+    },
+
+    addComment(id: string, input: AddCommentInput, callOptions) {
+      return trackWrites(async (send) => {
+        throwIfAborted(callOptions?.signal);
+        if (!input.body.trim()) throw new WorkValidationError("body must not be empty", { provider: "gitlab" });
+        rejectQuickActions(input.body, "body");
+        const { body } = await send(() => request<Partial<GitLabNote>>(`${projectPath}/issues/${encodeURIComponent(id)}/notes`, {
+          method: "POST",
+          body: JSON.stringify({ body: input.body }),
+          ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
+        }));
+        return mapNote({ body: input.body, ...requireFields("gitlab", "GitLab", body, ["id", "created_at"]) } as GitLabNote);
+      });
     },
 
     async listComments(id: string, input: ListCommentsInput = {}, callOptions): Promise<WorkPage<WorkComment>> {

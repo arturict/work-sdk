@@ -100,7 +100,7 @@ adapter.clear();      // reset everything
 - Warnings block commit until explicitly acknowledged.
 - A repeated completed key returns `replayed: true`.
 - Two independent clients sharing one store perform one mutation.
-- A lost provider response becomes `WorkAmbiguousCommitError` and blocks retry.
+- A lost provider response becomes `WorkAmbiguousCommitError` and blocks retry; a refusal such as 403 does not.
 - A stale revision raises `WorkConflictError`.
 - Abort signals prevent provider calls.
 

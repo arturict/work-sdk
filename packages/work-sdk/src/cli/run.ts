@@ -6,6 +6,7 @@ import type {
   CommitResult, CreateWorkItemInput, ListCommentsInput, ListWorkItemsInput, PreparedCommentWorkChange, PreparedUpdateWorkChange, PreparedWorkChange, UpdateWorkItemInput,
   WorkItemKind, WorkItemPriority, WorkItemState,
 } from "../types.js";
+import { type Committed, commitOrReconcile } from "./commit.js";
 import { type Connection, ConfigError, connect, isReadOnly, itemId, redactor } from "./connection.js";
 import { doctor, renderDoctor } from "./doctor.js";
 import { EXIT, failure, type Outcome, UsageError } from "./failure.js";
@@ -30,7 +31,7 @@ const flag = { type: "boolean" } as const;
 
 const GLOBAL: Options = { provider: text, demo: flag, json: flag, timeout: text, help: { ...flag, short: "h" } };
 const WRITE: Options = {
-  yes: { ...flag, short: "y" }, "dry-run": flag, "accept-warnings": flag, "expect-plan": text, "expect-revision": text, "idempotency-key": text,
+  yes: { ...flag, short: "y" }, "dry-run": flag, "accept-warnings": flag, "expect-plan": text, "expect-revision": text, "idempotency-key": text, "retry-unknown": flag,
 };
 const FIELDS: Options = {
   title: text, description: text, "description-file": text, state: text, priority: text, label: many, assignee: many, parent: text,
@@ -150,7 +151,7 @@ async function updateInput(io: CliIo, flags: Flags): Promise<UpdateWorkItemInput
 
 type WriteStatus = "preview" | "unconfirmed" | "unchanged" | "committed" | "replayed";
 
-async function write(io: CliIo, flags: Flags, connection: Connection, change: PreparedWorkChange, commit: (change: PreparedWorkChange, acceptWarnings: boolean) => Promise<CommitResult>): Promise<Outcome> {
+async function write(io: CliIo, flags: Flags, connection: Connection, change: PreparedWorkChange, commit: (acceptWarnings: boolean) => Promise<Committed>): Promise<Outcome> {
   const json = flags.on("json");
   const expected = flags.text("expect-revision");
   if (expected !== undefined && change.expectedRevision !== expected) {
@@ -180,9 +181,9 @@ async function write(io: CliIo, flags: Flags, connection: Connection, change: Pr
     warnings: change.warnings,
     ...(change.action === "comment" && change.duplicates ? { duplicates: change.duplicates } : {}),
   };
-  const outcome = (code: number, status: WriteStatus, message: string, result?: CommitResult): Outcome => ({
+  const outcome = (code: number, status: WriteStatus, message: string, result?: CommitResult, recovered = false): Outcome => ({
     code,
-    json: { status, demo: connection.demo, ...plan, ...(result ? { item: withoutRaw(result.item), ...(result.comment ? { comment: withoutRaw(result.comment) } : {}) } : {}) },
+    json: { status, demo: connection.demo, ...plan, ...(result ? { ...(recovered ? { recovered } : {}), item: withoutRaw(result.item), ...(result.comment ? { comment: withoutRaw(result.comment) } : {}) } : {}) },
     text: message,
   });
   const diff = renderChange(change);
@@ -204,15 +205,16 @@ async function write(io: CliIo, flags: Flags, connection: Connection, change: Pr
     // The prompt appears below the warnings, so a yes covers them.
     acceptWarnings = true;
   }
-  let result: CommitResult;
+  let committed: Committed;
   try {
-    result = await commit(change, acceptWarnings);
+    committed = await commit(acceptWarnings);
   } catch (error) {
     if (change.warnings.length && !acceptWarnings && error instanceof WorkUnsupportedError) return outcome(EXIT.unconfirmed, "unconfirmed", `${diff}\n\n${confirmHint}`);
     throw error;
   }
+  const { result, recovered } = committed;
   const note = connection.demo ? "\nDemo data lives in memory only and is gone when this command ends." : "";
-  return outcome(EXIT.done, result.replayed ? "replayed" : "committed", `\n${renderReceipt(result)}${note}`, result);
+  return outcome(EXIT.done, result.replayed ? "replayed" : "committed", `\n${renderReceipt(result, recovered)}${note}`, result, recovered);
 }
 
 async function execute(io: CliIo, command: string, id: string | undefined, flags: Flags): Promise<Outcome> {
@@ -233,6 +235,7 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
     return { code: EXIT.done, json: undefined, text: "" };
   }
   const key = flags.text("idempotency-key");
+  if (flags.on("retry-unknown") && key === undefined) throw new UsageError("--retry-unknown needs the --idempotency-key of the earlier run");
   const client = createWorkClient({
     adapter: connection.adapter,
     ...(key !== undefined && !connection.demo ? { idempotencyStore: new FileIdempotencyStore(stateDirectory(io.env), connection.storeScope) } : {}),
@@ -276,8 +279,8 @@ async function execute(io: CliIo, command: string, id: string | undefined, flags
     // Linear accepts both ENG-123 and a UUID. One spelling per item keeps a repeated key recognizable.
     change = first.targetId === first.current.id ? first : await prepare(first.current.id);
   }
-  return write(io, flags, connection, change, (prepared, acceptWarnings) =>
-    client.commit(prepared, { acceptWarnings, ...call(), ...(key === undefined ? {} : { idempotencyKey: key }) }));
+  return write(io, flags, connection, change, (acceptWarnings) =>
+    commitOrReconcile(client, change, { idempotencyKey: key, acceptWarnings, retryUnknown: flags.on("retry-unknown"), call }));
 }
 
 /** Runs one command and returns its exit code. All output is redacted here, so no path can print a credential. */
@@ -309,7 +312,7 @@ export async function runCli(argv: readonly string[], unsafeIo: CliIo): Promise<
     }
     outcome = await execute(io, command, id, flags);
   } catch (error) {
-    outcome = failure(error);
+    outcome = failure(error, { hasKey: rest.some((argument) => argument.startsWith("--idempotency-key")) });
     if (!json) {
       io.stderr(outcome.text);
       return outcome.code;

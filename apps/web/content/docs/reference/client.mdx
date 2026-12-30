@@ -109,6 +109,27 @@ receipt.comment.body; // string, not optional
 If a mutation starts and the provider outcome becomes uncertain, Work SDK stores an ambiguous state and throws `WorkAmbiguousCommitError`. Reconcile the provider result before another write; never blind-retry that key.
 </Callout>
 
+Every other error of `commit` means that nothing was written, and the key stays free. That includes refusals such as 401, 403, 404, 422, and 429, failed checks before the write, and a host that could not be reached. A 408, any 5xx, a lost connection, and an answer the adapter cannot read stay ambiguous. So does an operation of several requests once the first one was accepted.
+
+## Reconcile an unknown outcome [#reconcile]
+
+```ts title="reconcile.ts"
+try {
+  return await work.commit(change, { idempotencyKey });
+} catch (error) {
+  if (!(error instanceof WorkAmbiguousCommitError) || change.action !== "comment") throw error;
+  const outcome = await work.reconcileComment(change, { idempotencyKey });
+  if (outcome.status === "applied") return outcome.result;
+  throw error; // not visible: let a person look
+}
+```
+
+- `reconcileComment(change, options?)` reads about the last 100 comments and looks for the text of the plan. Comments that the plan already listed in `duplicates` do not count; without `checkDuplicates`, only comments newer than the item in the plan count. If it finds the comment, the key returns that receipt from then on.
+- Pass `includeExisting: true` when the plan was prepared after the unknown attempt, for example after a restart. That attempt's comment is then already part of `duplicates`.
+- `releaseUnknown(change, idempotencyKey)` frees the key, so that the next commit sends again. Call it only after somebody looked and found nothing.
+
+`not_found` is no proof. A request can still be on its way, and another person can post the same text. For creates and updates there is no automatic search, because a title is not unique and a field can have been changed by somebody else.
+
 ## Core types [#types]
 
 | Type | Purpose |
@@ -154,10 +175,13 @@ interface IdempotencyStore {
   >;
   complete(key: string, leaseId: string, result: CommitResult): MaybePromise<void>;
   abandon(key: string, leaseId: string, outcome: "retryable" | "ambiguous"): MaybePromise<void>;
+  resolve?(key: string, intentFingerprint: string, result?: CommitResult): MaybePromise<boolean>;
 }
 ```
 
 The client prefixes keys with the provider. `acquire` must be atomic across every worker using the store; use a transaction, compare-and-swap, unique insert, or conditional put. A durable `get` followed by `set` is not sufficient.
+
+`resolve` is optional and settles an ambiguous key: with a result it becomes completed, without one it is free again. `reconcileComment` and `releaseUnknown` use it.
 
 - **completed** — Replay the stored receipt without a provider call.
 - **in-flight** — Throw `WorkInFlightError`; another worker owns the claim.

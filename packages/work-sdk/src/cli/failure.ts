@@ -15,7 +15,7 @@ export class UsageError extends Error {
   override readonly name = "UsageError";
 }
 
-export function failure(error: unknown): Outcome {
+export function failure(error: unknown, options: { hasKey?: boolean } = {}): Outcome {
   if (error instanceof UsageError || error instanceof ConfigError) {
     const code = error instanceof UsageError ? "usage" : "configuration";
     return { code: EXIT.usage, json: { error: { code, message: error.message } }, text: `${error.message}${code === "usage" ? "\nSee work-sdk --help" : ""}` };
@@ -28,8 +28,8 @@ export function failure(error: unknown): Outcome {
   const advice = {
     conflict: "Nothing was written. Read the item again, then preview the change again.",
     in_flight: "Another process claimed this idempotency key. If that process died, check the item, then use a new key.",
-    ambiguous: "The write may have reached the provider. Look at the item before trying again.",
-  }[error.code as string];
+    ambiguous: `The write may have reached the provider. Look at the item before trying again.${options.hasKey ? " If nothing is there, add --retry-unknown to send it again." : ""}`,
+  }[error.code as string] ?? (error.notApplied ? "Nothing was written." : undefined);
   const code = error.code === "conflict" || error.code === "in_flight" ? EXIT.conflict : error.code === "ambiguous" ? EXIT.ambiguous : EXIT.failed;
   return {
     code,

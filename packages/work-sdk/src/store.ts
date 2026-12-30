@@ -42,6 +42,14 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
     else this.#records.set(key, { intentFingerprint: existing.intentFingerprint, state: "ambiguous" });
   }
 
+  resolve(key: string, intentFingerprint: string, result?: CommitResult): boolean {
+    const existing = this.#records.get(key);
+    if (existing?.state !== "ambiguous" || existing.intentFingerprint !== intentFingerprint) return false;
+    if (result) this.#records.set(key, { intentFingerprint, state: "completed", result });
+    else this.#records.delete(key);
+    return true;
+  }
+
   clear(): void {
     this.#records.clear();
   }

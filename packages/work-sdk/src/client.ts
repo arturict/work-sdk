@@ -5,10 +5,12 @@ import {
   WorkUnsupportedError,
   WorkValidationError,
 } from "./errors.js";
+import { throwIfAborted } from "./http.js";
 import { assertLimit, assertNonEmpty, changeId, fingerprint, sameComment, stableStringify, withoutUndefined } from "./internal.js";
 import { MemoryIdempotencyStore } from "./store.js";
 import type {
   AddCommentInput,
+  CommentCommitResult,
   CommitOptions,
   CommitResult,
   CommitResultFor,
@@ -20,6 +22,8 @@ import type {
   PreparedCommentWorkChange,
   PreparedCreateWorkChange,
   PreparedUpdateWorkChange,
+  ReconcileOptions,
+  ReconcileResult,
   UpdateWorkItemInput,
   WorkAdapter,
   WorkCapabilities,
@@ -46,6 +50,15 @@ export interface WorkClient {
     change: TChange,
     options?: CommitOptions,
   ): Promise<CommitResultFor<TChange>>;
+  /**
+   * Looks for the comment of a commit that ended in `WorkAmbiguousCommitError`. Writes nothing to the provider.
+   */
+  reconcileComment(change: PreparedCommentWorkChange, options?: ReconcileOptions): Promise<ReconcileResult>;
+  /**
+   * Frees a key whose outcome is unknown, so that the same commit sends again. Call it only after somebody looked
+   * at the provider and the write is not there. Returns false if the key was not blocked by this change.
+   */
+  releaseUnknown(change: PreparedWorkChange, idempotencyKey: string): Promise<boolean>;
 }
 
 function intentFingerprint(change: PreparedWorkChange): string {
@@ -167,6 +180,38 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
     return adapter.listComments!(id, input, callOptions);
   };
 
+  /** Copies a plan before the first await, because the caller could otherwise change it after it was validated. */
+  const verified = <TChange extends PreparedWorkChange>(plan: TChange): TChange => {
+    const change = structuredClone(plan);
+    if (!["create", "update", "comment"].includes(change.action)) {
+      throw new WorkValidationError(`Unknown prepared action: ${String(change.action)}`, {
+        provider: adapter.provider,
+        details: { action: change.action },
+      });
+    }
+    if (change.provider !== adapter.provider) {
+      throw new WorkValidationError(`Prepared change belongs to ${change.provider}, not ${adapter.provider}`);
+    }
+    const { fingerprint: suppliedFingerprint, ...unsigned } = change;
+    if (fingerprint(unsigned) !== suppliedFingerprint) {
+      throw new WorkValidationError("Prepared change was modified after preparation");
+    }
+    return change;
+  };
+
+  const getOr = async (fallback: WorkItem, id: string, readOptions: { signal?: AbortSignal }): Promise<WorkItem> => {
+    try {
+      return await adapter.get(id, readOptions);
+    } catch {
+      return fallback;
+    }
+  };
+
+  const storeKeyFor = (key: string): string => {
+    assertNonEmpty(key, "idempotencyKey");
+    return `${adapter.provider}:${key}`;
+  };
+
   const rejectWarnings = (warnings: readonly WorkWarning[]): void => {
     if (!warnings.length) return;
     throw new WorkUnsupportedError("Prepared change contains warnings; inspect them and pass acceptWarnings: true to commit explicitly", {
@@ -257,22 +302,8 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
     },
 
     async commit(plan, options = {}) {
-      // Copied before the first await: the caller could otherwise change the plan after it was validated.
-      const change = structuredClone(plan);
+      const change: PreparedWorkChange = verified(plan);
       const commitOptions = { ...options };
-      if (!["create", "update", "comment"].includes(change.action)) {
-        throw new WorkValidationError(`Unknown prepared action: ${String(change.action)}`, {
-          provider: adapter.provider,
-          details: { action: change.action },
-        });
-      }
-      if (change.provider !== adapter.provider) {
-        throw new WorkValidationError(`Prepared change belongs to ${change.provider}, not ${adapter.provider}`);
-      }
-      const { fingerprint: suppliedFingerprint, ...unsigned } = change;
-      if (fingerprint(unsigned) !== suppliedFingerprint) {
-        throw new WorkValidationError("Prepared change was modified after preparation");
-      }
       const pending = commitOptions.acceptWarnings ? [] : change.warnings;
       const duplicate = (warning: WorkWarning): boolean => warning.code === "possible_duplicate";
       rejectWarnings(pending.filter((warning) => !duplicate(warning)));
@@ -282,8 +313,7 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       let leaseId: string | undefined;
       let releaseLock = (): void => {};
       if (key !== undefined) {
-        assertNonEmpty(key, "idempotencyKey");
-        const localStoreKey = `${adapter.provider}:${key}`;
+        const localStoreKey = storeKeyFor(key);
         storeKey = localStoreKey;
         const previousLock = idempotencyLocks.get(localStoreKey);
         let release!: () => void;
@@ -327,7 +357,8 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
           if (acquired.status === "ambiguous") {
             throw new WorkAmbiguousCommitError(undefined, {
               provider: adapter.provider,
-              details: { idempotencyKey: key },
+              // Nothing was sent now. An earlier commit with this key is the one that is unknown.
+              details: { idempotencyKey: key, earlierAttempt: true },
             });
           }
           leaseId = acquired.leaseId;
@@ -336,11 +367,15 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
         let item: WorkItem;
         let comment;
         let mutationStarted = false;
+        const startMutation = (): void => {
+          throwIfAborted(commitOptions.signal);
+          mutationStarted = true;
+        };
         try {
           // The identical comment may be the one this very key posted, so the receipt was looked up first.
           rejectWarnings(pending);
           if (change.action === "create") {
-            mutationStarted = true;
+            startMutation();
             item = await adapter.create(change.input, commitOptions.signal ? { signal: commitOptions.signal } : {});
           } else {
             const targetId = change.targetId;
@@ -355,21 +390,25 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
             if (change.action === "update") {
               if (change.changes.length === 0) item = current;
               else {
-                mutationStarted = true;
+                startMutation();
                 item = await adapter.update(targetId, change.input, {
                   expectedRevision: change.expectedRevision,
                   ...(commitOptions.signal ? { signal: commitOptions.signal } : {}),
                 });
               }
             } else {
-              mutationStarted = true;
+              startMutation();
               comment = await adapter.addComment(targetId, change.input, commitOptions.signal ? { signal: commitOptions.signal } : {});
-              item = await adapter.get(targetId, commitOptions.signal ? { signal: commitOptions.signal } : {});
+              // The comment is posted, so a failure to read the item again must not turn the receipt into an unknown outcome.
+              item = await getOr(current, targetId, commitOptions.signal ? { signal: commitOptions.signal } : {});
             }
           }
         } catch (cause) {
+          // Only the adapter can know that a failed write certainly did not arrive. Anything else stays ambiguous.
+          const refused = typeof cause === "object" && cause !== null && (cause as { notApplied?: unknown }).notApplied === true;
+          const unknown = mutationStarted && !refused;
           if (storeKey !== undefined && leaseId !== undefined) {
-            const outcome = mutationStarted ? "ambiguous" : "retryable";
+            const outcome = unknown ? "ambiguous" : "retryable";
             try {
               await store.abandon(storeKey, leaseId, outcome);
             } catch (storeCause) {
@@ -380,7 +419,7 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
               });
             }
           }
-          if (mutationStarted) {
+          if (unknown) {
             throw new WorkAmbiguousCommitError(undefined, {
               provider: adapter.provider,
               cause,
@@ -421,6 +460,37 @@ export function createWorkClient(options: WorkClientOptions): WorkClient {
       } finally {
         releaseLock();
       }
+    },
+
+    async reconcileComment(plan, options = {}) {
+      const change = verified(plan);
+      const { idempotencyKey, includeExisting = false, signal } = options;
+      const storeKey = idempotencyKey === undefined ? undefined : storeKeyFor(idempotencyKey);
+      if (change.action !== "comment") throw new WorkValidationError("Only comments can be reconciled", { provider: adapter.provider });
+      const readOptions = signal ? { signal } : {};
+      const known = new Set(change.duplicates?.map((comment) => comment.id));
+      // An identical comment can be the last activity on the item. Without the list of known ones, only a later time tells them apart.
+      const since = Date.parse(change.current.updatedAt) + (change.duplicates ? 0 : 1);
+      const matches = await identicalComments((page) => listComments(change.targetId, page, readOptions), change.input.body);
+      const comment = matches.filter((match) => !known.has(match.id) && Date.parse(match.createdAt) >= since).at(-1)
+        ?? (includeExisting ? matches[0] : undefined);
+      if (!comment) return { status: "not_found" };
+      const result: CommentCommitResult = {
+        action: "comment",
+        item: await getOr(change.current, change.targetId, readOptions),
+        comment,
+        replayed: true,
+        committedAt: comment.createdAt,
+      };
+      if (storeKey !== undefined) await store.resolve?.(storeKey, intentFingerprint(change), result);
+      return { status: "applied", result };
+    },
+
+    async releaseUnknown(plan, idempotencyKey) {
+      const change = verified(plan);
+      const storeKey = storeKeyFor(idempotencyKey);
+      if (!store.resolve) throw new WorkUnsupportedError("This idempotency store cannot release a key", { provider: adapter.provider });
+      return store.resolve(storeKey, intentFingerprint(change));
     },
   };
 }
